@@ -9,10 +9,11 @@ automation: !include automations.yaml
 script: !include scripts.yaml
 scene: !include scenes.yaml
 
-# Silences known, harmless devcontainer noise.
+# Silences known, harmless devcontainer noise, and logs the integration under development in debug.
 logger:
   default: warning
   logs:
+    custom_components.custom_universal_media_player: debug
     aiohttp_fast_zlib: error
     asyncio: error
     habluetooth.manager: critical
