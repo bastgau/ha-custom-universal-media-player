@@ -17,7 +17,7 @@ from custom_components.custom_universal_media_player.const import (
     DOMAIN,
 )
 import pytest
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant.common import MockConfigEntry
 
 from homeassistant.components.media_player import MediaPlayerEntity
 from homeassistant.components.media_player.const import DOMAIN as MEDIA_PLAYER_DOMAIN

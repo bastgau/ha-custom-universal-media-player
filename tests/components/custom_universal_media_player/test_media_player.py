@@ -19,7 +19,7 @@ from custom_components.custom_universal_media_player.const import (
 )
 from custom_components.custom_universal_media_player.media_player import async_setup_platform
 import pytest
-from pytest_homeassistant_custom_component.common import async_fire_time_changed, async_mock_service
+from pytest_homeassistant.common import async_fire_time_changed, async_mock_service
 
 from homeassistant.components.media_player.browse_media import BrowseMedia
 from homeassistant.components.media_player.const import (
