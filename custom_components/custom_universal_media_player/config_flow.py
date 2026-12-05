@@ -73,6 +73,7 @@ from .const import (
     CONF_CHILDREN,
     CONF_COMMANDS,
     CONF_DEVICE_CLASS_NONE,
+    CONF_EXPORT,
     CONF_IGNORE_SEASON_EPISODE_UNKNOWN,
     CONF_REFRESH_ACTIVE_CHILD,
     DOMAIN,
@@ -236,6 +237,68 @@ def _to_yaml(value: dict[str, Any]) -> str:
     return yaml.dump(json.loads(json.dumps(value)), Dumper=_BlockStringDumper, sort_keys=False, allow_unicode=True)
 
 
+class _IndentedBlockStringDumper(yaml.SafeDumper):
+    """A SafeDumper, writing multi-line strings as block scalars, that indents the items of a list under their key.
+
+    PyYAML writes a list at the same indentation as the key owning it, which
+    is valid but not how a configuration.yaml is usually laid out. This one
+    follows the README's layout, so the export can be pasted as it is.
+
+    """
+
+    def increase_indent(self, flow: bool = False, indentless: bool = False) -> None:
+        """Indent the items of a block sequence instead of leaving them flush with their key.
+
+        Args:
+            flow (bool): Whether the collection is in flow style.
+            indentless (bool): Ignored: a sequence is never written indentless.
+
+        """
+        super().increase_indent(flow, indentless=False)
+
+
+_IndentedBlockStringDumper.add_representer(str, _represent_str)
+
+
+def _to_platform_yaml(data: dict[str, Any]) -> str:
+    """Build the YAML platform block equivalent to a config entry's data.
+
+    Options left at their default (empty, unset or disabled) are left out, as
+    they would be in a hand-written configuration. The result is what the
+    legacy "media_player: - platform: ..." setup accepts, and what the import
+    step reads back into an entry.
+
+    Args:
+        data (dict[str, Any]): The configuration collected so far (the config entry's data).
+
+    Returns:
+        str: The YAML text of the whole platform block.
+
+    """
+    platform: dict[str, Any] = {
+        "platform": DOMAIN,
+        CONF_NAME: data.get(CONF_NAME),
+        CONF_UNIQUE_ID: data.get(CONF_UNIQUE_ID),
+        CONF_DEVICE_CLASS: data.get(CONF_DEVICE_CLASS),
+        CONF_CHILDREN: data.get(CONF_CHILDREN),
+        CONF_COMMANDS: data.get(CONF_COMMANDS),
+        CONF_ATTRS: data.get(CONF_ATTRS),
+        CONF_BROWSE_MEDIA_ENTITY: data.get(CONF_BROWSE_MEDIA_ENTITY),
+        CONF_ACTIVE_CHILD_TEMPLATE: data.get(CONF_ACTIVE_CHILD_TEMPLATE),
+        CONF_STATE_TEMPLATE: data.get(CONF_STATE_TEMPLATE),
+        CONF_IGNORE_SEASON_EPISODE_UNKNOWN: data.get(CONF_IGNORE_SEASON_EPISODE_UNKNOWN),
+        CONF_REFRESH_ACTIVE_CHILD: data.get(CONF_REFRESH_ACTIVE_CHILD),
+    }
+    kept = {key: value for key, value in platform.items() if value}
+
+    return yaml.dump(
+        json.loads(json.dumps({MEDIA_PLAYER_DOMAIN: [kept]})),
+        Dumper=_IndentedBlockStringDumper,
+        sort_keys=False,
+        allow_unicode=True,
+    )
+
+
 def _static_target(command: dict[str, Any]) -> dict[str, Any]:
     """Return a command's target when it is a plain mapping.
 
@@ -355,7 +418,7 @@ def _is_simple_command(command: dict[str, Any] | None) -> bool:
     return _extract_entity_id(command) is not None
 
 
-class CustomUniversalMediaPlayerConfigFlow(ConfigFlow, domain=DOMAIN):
+class CustomUniversalMediaPlayerConfigFlow(ConfigFlow, domain=DOMAIN):  # pylint: disable=too-many-public-methods
     """Handle a config flow for the custom universal media player.
 
     Attributes:
@@ -472,7 +535,8 @@ class CustomUniversalMediaPlayerConfigFlow(ConfigFlow, domain=DOMAIN):
             _user_input (dict[str, Any] | None): Unused; menu selection is handled via dedicated steps.
 
         Returns:
-            ConfigFlowResult: A menu flow result with "guided", "custom" and "attributes" options.
+            ConfigFlowResult: A menu flow result with the children, device class, commands,
+            attributes, advanced, export and finalize options.
 
         """
         guided_label = "Configure commands - Guided"
@@ -488,6 +552,7 @@ class CustomUniversalMediaPlayerConfigFlow(ConfigFlow, domain=DOMAIN):
                 "config_custom": "Configure commands - Custom (YAML)",
                 "config_attributes": "Configure attributes - Custom (YAML)",
                 "config_advanced": "Advanced configuration",
+                "config_export": "Export full configuration (YAML)",
                 "config_save": "Finalize configuration",
             },
         )
@@ -817,6 +882,30 @@ class CustomUniversalMediaPlayerConfigFlow(ConfigFlow, domain=DOMAIN):
 
         """
         return await self.async_step_config_attributes_custom()
+
+    async def async_step_config_export(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """Show the whole configuration as the equivalent YAML, to copy from.
+
+        The text reflects what has been entered so far, saved or not, so it can
+        be checked before finalizing. Nothing is read back from the form:
+        submitting it only returns to the menu.
+
+        Args:
+            user_input (dict[str, Any] | None): The submitted form data, or None on first display.
+
+        Returns:
+            ConfigFlowResult: The export form, then the config menu's flow result.
+
+        """
+        if user_input is not None:
+            return await self.async_step_config_menu()
+
+        schema = probatio.Schema({probatio.Optional(CONF_EXPORT): TextSelector(TextSelectorConfig(multiline=True))})
+
+        return self.async_show_form(
+            step_id="config_export",
+            data_schema=self.add_suggested_values_to_schema(schema, {CONF_EXPORT: _to_platform_yaml(self._data)}),
+        )
 
     async def async_step_config_save(self, _user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """Save the entry directly from the menu, keeping attributes as-is.
