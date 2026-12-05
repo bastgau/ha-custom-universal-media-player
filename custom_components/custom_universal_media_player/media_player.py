@@ -107,9 +107,11 @@ from .const import (
     CONF_BROWSE_MEDIA_ENTITY,
     CONF_CHILDREN,
     CONF_COMMANDS,
+    CONF_HIDDEN_FEATURES,
     CONF_IGNORE_SEASON_EPISODE_UNKNOWN,
     CONF_REFRESH_ACTIVE_CHILD,
     DOMAIN,
+    HIDDEN_FEATURE_OPTIONS,
     REFRESH_ACTIVE_CHILD_INTERVAL,
 )
 
@@ -183,6 +185,10 @@ PLATFORM_SCHEMA = MEDIA_PLAYER_PLATFORM_SCHEMA.extend(  # pyright: ignore[report
         probatio.Optional(CONF_DEVICE_CLASS): DEVICE_CLASSES_SCHEMA,
         probatio.Optional(CONF_ACTIVE_CHILD_TEMPLATE): cv.template,
         probatio.Optional(CONF_STATE_TEMPLATE): cv.template,
+        probatio.Optional(CONF_HIDDEN_FEATURES, default=[]): probatio.All(
+            cv.ensure_list,
+            [probatio.All(cv.string, probatio.Lower, probatio.In(HIDDEN_FEATURE_OPTIONS))],
+        ),
         probatio.Optional(CONF_IGNORE_SEASON_EPISODE_UNKNOWN, default=False): cv.boolean,
         probatio.Optional(CONF_REFRESH_ACTIVE_CHILD, default=False): cv.boolean,
     },
@@ -277,6 +283,7 @@ class CustomUniversalMediaPlayer(MediaPlayerEntity):  # pylint: disable=too-many
         _browse_media_entity (str | None): The entity id used to browse media.
         _ignore_season_episode_unknown (bool): Whether a season or an episode set to -1 is reported as unavailable.
         _refresh_active_child (bool): Whether the active child is periodically asked to refresh itself while playing.
+        _hidden_features (MediaPlayerEntityFeature): The features removed from the ones this player advertises.
 
     """
 
@@ -323,6 +330,11 @@ class CustomUniversalMediaPlayer(MediaPlayerEntity):  # pylint: disable=too-many
         self._attr_unique_id = config.get(CONF_UNIQUE_ID)
         self._ignore_season_episode_unknown = bool(config.get(CONF_IGNORE_SEASON_EPISODE_UNKNOWN, False))
         self._refresh_active_child = bool(config.get(CONF_REFRESH_ACTIVE_CHILD, False))
+        self._hidden_features = MediaPlayerEntityFeature(0)
+        for hidden in cast("list[str]", config.get(CONF_HIDDEN_FEATURES) or []):
+            feature_name = str(hidden).lower()
+            if feature_name in HIDDEN_FEATURE_OPTIONS:
+                self._hidden_features |= MediaPlayerEntityFeature[feature_name.upper()]
         self._browse_media_entity = config.get(CONF_BROWSE_MEDIA_ENTITY)
         if self._browse_media_entity and not valid_entity_id(self._browse_media_entity):
             # The schema and the UI's entity picker both ask for an entity_id,
@@ -995,7 +1007,8 @@ class CustomUniversalMediaPlayer(MediaPlayerEntity):  # pylint: disable=too-many
         if SERVICE_SELECT_SOUND_MODE in self._cmds and ATTR_SOUND_MODE_LIST in self._attrs:
             flags |= MediaPlayerEntityFeature.SELECT_SOUND_MODE
 
-        return flags
+        # Applied last, so a hidden feature stays hidden whatever its source (child or configured command)
+        return flags & ~self._hidden_features
 
     @property
     @override
