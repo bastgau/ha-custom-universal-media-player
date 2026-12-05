@@ -152,6 +152,7 @@
           "config_custom": "Configure commands - Custom (YAML)",
           "config_attributes": "Configure attributes - Custom (YAML)",
           "config_advanced": "Advanced configuration",
+          "config_export": "Export full configuration (YAML)",
           "config_save": "Finalize configuration"
         }
       },
@@ -197,6 +198,16 @@
         "menu_options": {
           "config_children": "Edit children",
           "config_menu": "Go back"
+        }
+      },
+      "config_export": {
+        "title": "Export full configuration (YAML)",
+        "description": "This is the YAML equivalent of the whole configuration entered so far, as it would be written in `configuration.yaml`. Copy it from the field below. Nothing is changed by submitting this form.",
+        "data": {
+          "export": "Configuration (YAML)"
+        },
+        "data_description": {
+          "export": "Read-only in practice: edits made here are ignored. Use the other menu entries to change the configuration."
         }
       }
     },

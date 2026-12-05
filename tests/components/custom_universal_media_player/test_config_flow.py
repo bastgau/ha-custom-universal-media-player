@@ -14,6 +14,7 @@ from custom_components.custom_universal_media_player.config_flow import (
     _extract_entity_id,
     _format_problems,
     _is_simple_command,
+    _to_platform_yaml,
 )
 from custom_components.custom_universal_media_player.const import (
     CONF_ACTIVE_CHILD_TEMPLATE,
@@ -22,11 +23,14 @@ from custom_components.custom_universal_media_player.const import (
     CONF_CHILDREN,
     CONF_COMMANDS,
     CONF_DEVICE_CLASS_NONE,
+    CONF_EXPORT,
     CONF_IGNORE_SEASON_EPISODE_UNKNOWN,
     CONF_REFRESH_ACTIVE_CHILD,
     DOMAIN,
 )
+from custom_components.custom_universal_media_player.media_player import PLATFORM_SCHEMA
 import pytest
+import yaml
 
 from homeassistant.components.media_player.const import (
     ATTR_INPUT_SOURCE_LIST,
@@ -903,3 +907,76 @@ async def test_attribute_override_without_an_attribute_name_is_not_checked(
 
     assert result["type"] is FlowResultType.MENU
     assert "Attributes not currently present" not in caplog.text
+
+
+async def test_export_shows_the_equivalent_yaml(hass: HomeAssistant) -> None:
+    """The export step shows the configuration so far as a platform block that the YAML schema accepts."""
+    flow_id = await start_flow(hass)
+    await choose(hass, flow_id, "config_custom")
+    await hass.config_entries.flow.async_configure(
+        flow_id,
+        {
+            CONF_COMMANDS: (
+                f"turn_on:\n  action: {MEDIA_PLAYER_DOMAIN}.turn_on\n  target:\n    entity_id: {CHILD_TV}\n"
+                f'play_media:\n  action: {MEDIA_PLAYER_DOMAIN}.play_media\n  target:\n    entity_id: {CHILD_TV}\n  data:\n    media_content_id: "{{{{ media_id }}}}"\n'
+            ),
+        },
+    )
+    await choose(hass, flow_id, "config_advanced")
+    await hass.config_entries.flow.async_configure(
+        flow_id,
+        {CONF_STATE_TEMPLATE: "{{ 'playing' }}", CONF_REFRESH_ACTIVE_CHILD: True},
+    )
+
+    result = await choose(hass, flow_id, "config_export")
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "config_export"
+
+    schema_key = next(iter(result["data_schema"].schema))
+    exported: str = schema_key.description["suggested_value"]
+    assert exported.startswith("media_player:\n  - platform: custom_universal_media_player\n")
+
+    platform = yaml.safe_load(exported)["media_player"][0]
+    assert platform["name"] == "Test player"
+    assert platform["children"] == [CHILD_TV, CHILD_SPEAKER]
+    assert platform["commands"]["turn_on"]["target"] == {"entity_id": [CHILD_TV]}
+    assert platform["state_template"] == "{{ 'playing' }}"
+    assert platform["refresh_active_child"] is True
+    assert "attributes" not in platform
+    assert "device_class" not in platform
+    assert "ignore_season_episode_unknown" not in platform
+
+    validated = PLATFORM_SCHEMA(platform)
+    assert validated[CONF_NAME] == "Test player"
+    assert validated[CONF_COMMANDS]["turn_on"]["action"] == f"{MEDIA_PLAYER_DOMAIN}.turn_on"
+
+
+async def test_export_changes_nothing_and_returns_to_the_menu(hass: HomeAssistant) -> None:
+    """Submitting the export form, even edited, goes back to the menu without touching the configuration."""
+    flow_id = await start_flow(hass)
+    await choose(hass, flow_id, "config_export")
+
+    result = await hass.config_entries.flow.async_configure(flow_id, {CONF_EXPORT: "something else"})
+    assert result["type"] is FlowResultType.MENU
+    assert result["step_id"] == "config_menu"
+
+    result = await choose(hass, flow_id, "config_save")
+    assert result["data"][CONF_NAME] == "Test player"
+    assert result["data"][CONF_COMMANDS] == {}
+    assert CONF_EXPORT not in result["data"]
+
+
+def test_to_platform_yaml_keeps_a_multiline_template_readable() -> None:
+    """A multi-line template is a block scalar and lists are indented under their key."""
+    exported = _to_platform_yaml(
+        {
+            CONF_NAME: "Player",
+            CONF_CHILDREN: [CHILD_TV],
+            CONF_STATE_TEMPLATE: "{% if true %}\nplaying\n{% endif %}",
+            CONF_DEVICE_CLASS: "tv",
+        },
+    )
+
+    assert "    children:\n      - media_player.living_room_tv\n" in exported
+    assert "    state_template: |-\n" in exported
+    assert yaml.safe_load(exported)["media_player"][0][CONF_STATE_TEMPLATE] == "{% if true %}\nplaying\n{% endif %}"
