@@ -24,11 +24,13 @@ from custom_components.custom_universal_media_player.const import (
     CONF_COMMANDS,
     CONF_DEVICE_CLASS_NONE,
     CONF_EXPORT,
+    CONF_HIDDEN_FEATURES,
     CONF_IGNORE_SEASON_EPISODE_UNKNOWN,
     CONF_REFRESH_ACTIVE_CHILD,
     DOMAIN,
 )
 from custom_components.custom_universal_media_player.media_player import PLATFORM_SCHEMA
+import probatio
 import pytest
 import yaml
 
@@ -516,6 +518,7 @@ async def test_advanced_settings_are_stored(hass: HomeAssistant) -> None:
             CONF_STATE_TEMPLATE: "{{ 'playing' }}",
             CONF_IGNORE_SEASON_EPISODE_UNKNOWN: True,
             CONF_REFRESH_ACTIVE_CHILD: True,
+            CONF_HIDDEN_FEATURES: ["next_track", "volume_set"],
         },
     )
     assert result["type"] is FlowResultType.MENU
@@ -524,6 +527,7 @@ async def test_advanced_settings_are_stored(hass: HomeAssistant) -> None:
 
     assert result["data"][CONF_IGNORE_SEASON_EPISODE_UNKNOWN] is True
     assert result["data"][CONF_REFRESH_ACTIVE_CHILD] is True
+    assert result["data"][CONF_HIDDEN_FEATURES] == ["next_track", "volume_set"]
     assert result["data"][CONF_BROWSE_MEDIA_ENTITY] == CHILD_SPEAKER
     assert result["data"][CONF_ACTIVE_CHILD_TEMPLATE] == f"{{{{ '{CHILD_TV}' }}}}"
     assert result["data"][CONF_STATE_TEMPLATE] == "{{ 'playing' }}"
@@ -544,6 +548,7 @@ async def test_advanced_settings_can_be_left_empty(hass: HomeAssistant) -> None:
     assert result["data"][CONF_STATE_TEMPLATE] is None
     assert result["data"][CONF_IGNORE_SEASON_EPISODE_UNKNOWN] is False
     assert result["data"][CONF_REFRESH_ACTIVE_CHILD] is False
+    assert result["data"][CONF_HIDDEN_FEATURES] == []
 
 
 @pytest.mark.parametrize(
@@ -669,10 +674,33 @@ async def test_import_creates_an_entry_and_a_repair_issue(
     assert result["data"][CONF_STATE_TEMPLATE] == "{{ 'playing' }}"
     assert result["data"][CONF_IGNORE_SEASON_EPISODE_UNKNOWN] is False
     assert result["data"][CONF_REFRESH_ACTIVE_CHILD] is False
+    assert result["data"][CONF_HIDDEN_FEATURES] == []
     # Templates cannot be serialized into the entry, they are stored raw.
     assert result["data"][CONF_COMMANDS][SERVICE_TURN_ON]["data"] == {"volume_level": "{{ 0.5 }}"}
 
     assert issue_registry.async_get_issue(DOMAIN, "deprecated_yaml_Imported player") is not None
+
+
+async def test_import_keeps_the_hidden_features(hass: HomeAssistant) -> None:
+    """The hidden features of a YAML config, validated by the platform schema, reach the entry."""
+    config = PLATFORM_SCHEMA(
+        {"platform": DOMAIN, CONF_NAME: "Imported player", CONF_HIDDEN_FEATURES: ["NEXT_TRACK", "volume_set"]}
+    )
+
+    result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": SOURCE_IMPORT}, data=config)
+
+    assert result["data"][CONF_HIDDEN_FEATURES] == ["next_track", "volume_set"]
+
+
+def test_platform_schema_accepts_one_hidden_feature_and_rejects_unknown_ones() -> None:
+    """A single name is a list of one, and a name that is no feature is refused."""
+    assert PLATFORM_SCHEMA({"platform": DOMAIN, CONF_NAME: "Player", CONF_HIDDEN_FEATURES: "stop"})[
+        CONF_HIDDEN_FEATURES
+    ] == ["stop"]
+    assert PLATFORM_SCHEMA({"platform": DOMAIN, CONF_NAME: "Player"})[CONF_HIDDEN_FEATURES] == []
+
+    with pytest.raises(probatio.Invalid):
+        PLATFORM_SCHEMA({"platform": DOMAIN, CONF_NAME: "Player", CONF_HIDDEN_FEATURES: ["not_a_feature"]})
 
 
 async def test_import_keeps_the_configured_unique_id(hass: HomeAssistant) -> None:
@@ -925,7 +953,11 @@ async def test_export_shows_the_equivalent_yaml(hass: HomeAssistant) -> None:
     await choose(hass, flow_id, "config_advanced")
     await hass.config_entries.flow.async_configure(
         flow_id,
-        {CONF_STATE_TEMPLATE: "{{ 'playing' }}", CONF_REFRESH_ACTIVE_CHILD: True},
+        {
+            CONF_STATE_TEMPLATE: "{{ 'playing' }}",
+            CONF_REFRESH_ACTIVE_CHILD: True,
+            CONF_HIDDEN_FEATURES: ["next_track", "previous_track"],
+        },
     )
 
     result = await choose(hass, flow_id, "config_export")
@@ -942,12 +974,14 @@ async def test_export_shows_the_equivalent_yaml(hass: HomeAssistant) -> None:
     assert platform["commands"]["turn_on"]["target"] == {"entity_id": [CHILD_TV]}
     assert platform["state_template"] == "{{ 'playing' }}"
     assert platform["refresh_active_child"] is True
+    assert platform["hidden_features"] == ["next_track", "previous_track"]
     assert "attributes" not in platform
     assert "device_class" not in platform
     assert "ignore_season_episode_unknown" not in platform
 
     validated = PLATFORM_SCHEMA(platform)
     assert validated[CONF_NAME] == "Test player"
+    assert validated[CONF_HIDDEN_FEATURES] == ["next_track", "previous_track"]
     assert validated[CONF_COMMANDS]["turn_on"]["action"] == f"{MEDIA_PLAYER_DOMAIN}.turn_on"
 
 

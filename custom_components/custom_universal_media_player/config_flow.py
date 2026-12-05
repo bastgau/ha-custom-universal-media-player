@@ -74,9 +74,11 @@ from .const import (
     CONF_COMMANDS,
     CONF_DEVICE_CLASS_NONE,
     CONF_EXPORT,
+    CONF_HIDDEN_FEATURES,
     CONF_IGNORE_SEASON_EPISODE_UNKNOWN,
     CONF_REFRESH_ACTIVE_CHILD,
     DOMAIN,
+    HIDDEN_FEATURE_OPTIONS,
 )
 from .media_player import ATTRS_SCHEMA, CMD_SCHEMA
 
@@ -286,6 +288,7 @@ def _to_platform_yaml(data: dict[str, Any]) -> str:
         CONF_BROWSE_MEDIA_ENTITY: data.get(CONF_BROWSE_MEDIA_ENTITY),
         CONF_ACTIVE_CHILD_TEMPLATE: data.get(CONF_ACTIVE_CHILD_TEMPLATE),
         CONF_STATE_TEMPLATE: data.get(CONF_STATE_TEMPLATE),
+        CONF_HIDDEN_FEATURES: data.get(CONF_HIDDEN_FEATURES),
         CONF_IGNORE_SEASON_EPISODE_UNKNOWN: data.get(CONF_IGNORE_SEASON_EPISODE_UNKNOWN),
         CONF_REFRESH_ACTIVE_CHILD: data.get(CONF_REFRESH_ACTIVE_CHILD),
     }
@@ -726,6 +729,7 @@ class CustomUniversalMediaPlayerConfigFlow(ConfigFlow, domain=DOMAIN):  # pylint
                 self._data[CONF_BROWSE_MEDIA_ENTITY] = user_input.get(CONF_BROWSE_MEDIA_ENTITY) or None
                 self._data[CONF_ACTIVE_CHILD_TEMPLATE] = active_child_template
                 self._data[CONF_STATE_TEMPLATE] = state_template
+                self._data[CONF_HIDDEN_FEATURES] = list(user_input.get(CONF_HIDDEN_FEATURES) or [])
                 self._data[CONF_IGNORE_SEASON_EPISODE_UNKNOWN] = bool(
                     user_input.get(CONF_IGNORE_SEASON_EPISODE_UNKNOWN, False),
                 )
@@ -742,6 +746,14 @@ class CustomUniversalMediaPlayerConfigFlow(ConfigFlow, domain=DOMAIN):  # pylint
                 ),
                 probatio.Optional(CONF_ACTIVE_CHILD_TEMPLATE): TemplateSelector(),
                 probatio.Optional(CONF_STATE_TEMPLATE): TemplateSelector(),
+                probatio.Optional(CONF_HIDDEN_FEATURES, default=[]): SelectSelector(
+                    SelectSelectorConfig(
+                        options=list(HIDDEN_FEATURE_OPTIONS),
+                        multiple=True,
+                        translation_key="hidden_features",
+                        mode=SelectSelectorMode.DROPDOWN,
+                    ),
+                ),
                 probatio.Optional(CONF_IGNORE_SEASON_EPISODE_UNKNOWN, default=False): BooleanSelector(),
                 probatio.Optional(CONF_REFRESH_ACTIVE_CHILD, default=False): BooleanSelector(),
             },
@@ -753,6 +765,7 @@ class CustomUniversalMediaPlayerConfigFlow(ConfigFlow, domain=DOMAIN):  # pylint
                 CONF_BROWSE_MEDIA_ENTITY: self._data.get(CONF_BROWSE_MEDIA_ENTITY),
                 CONF_ACTIVE_CHILD_TEMPLATE: self._data.get(CONF_ACTIVE_CHILD_TEMPLATE),
                 CONF_STATE_TEMPLATE: self._data.get(CONF_STATE_TEMPLATE),
+                CONF_HIDDEN_FEATURES: self._data.get(CONF_HIDDEN_FEATURES, []),
                 CONF_IGNORE_SEASON_EPISODE_UNKNOWN: self._data.get(CONF_IGNORE_SEASON_EPISODE_UNKNOWN, False),
                 CONF_REFRESH_ACTIVE_CHILD: self._data.get(CONF_REFRESH_ACTIVE_CHILD, False),
             }
@@ -1410,6 +1423,7 @@ class CustomUniversalMediaPlayerConfigFlow(ConfigFlow, domain=DOMAIN):  # pylint
             CONF_DEVICE_CLASS: import_data.get(CONF_DEVICE_CLASS),
             CONF_ACTIVE_CHILD_TEMPLATE: active_child_template.template if active_child_template else None,
             CONF_STATE_TEMPLATE: state_template.template if state_template else None,
+            CONF_HIDDEN_FEATURES: import_data.get(CONF_HIDDEN_FEATURES, []),
             CONF_IGNORE_SEASON_EPISODE_UNKNOWN: import_data.get(CONF_IGNORE_SEASON_EPISODE_UNKNOWN, False),
             CONF_REFRESH_ACTIVE_CHILD: import_data.get(CONF_REFRESH_ACTIVE_CHILD, False),
         }

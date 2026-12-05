@@ -181,6 +181,7 @@
           "browse_media_entity": "Browse media entity",
           "active_child_template": "Active child template",
           "state_template": "State template",
+          "hidden_features": "Hidden features",
           "ignore_season_episode_unknown": "Ignore unknown season and episode",
           "refresh_active_child": "Refresh active child"
         },
@@ -188,6 +189,7 @@
           "browse_media_entity": "Allows override the browse media entity to desired media player. Only affects browsing the media library - playback is still sent to the active child (or the play_media command override, if set).",
           "active_child_template": "A template that will allow you to select (override) active child. Must return the entity_id of the child selected as active, or None to use the default behavior.",
           "state_template": "A template can be specified to render the state of the media player. In this way, the state may depend on entities that are not themselves media players, like switches or input booleans.",
+          "hidden_features": "Features to remove from the ones this player announces, so their buttons are not shown. Applied last, after the features added by the configured commands. Warning: Home Assistant refuses to call an action whose feature is not announced, so a hidden feature also disables the matching action (e.g. media_player.media_next_track), even if a command is configured for it. Empty by default (nothing hidden).",
           "ignore_season_episode_unknown": "Some sources (e.g. Kodi) send -1 when there is no season or episode, which is displayed as S-1 - E-1. When enabled, a season or an episode set to -1 is treated as not available. Disabled by default.",
           "refresh_active_child": "Some children change what they play (e.g. the programme of a TV channel) without publishing a new state, so the title is not updated. When enabled, the active child is asked to refresh itself every 30 seconds while it is playing. This may increase the load on the child integration. Disabled by default."
         }
@@ -232,6 +234,32 @@
         "speaker": "Speaker",
         "receiver": "Receiver",
         "projector": "Projector"
+      }
+    },
+    "hidden_features": {
+      "options": {
+        "pause": "Pause",
+        "seek": "Seek",
+        "volume_set": "Volume set",
+        "volume_mute": "Volume mute",
+        "previous_track": "Previous track",
+        "next_track": "Next track",
+        "turn_on": "Turn on",
+        "turn_off": "Turn off",
+        "play_media": "Play media",
+        "volume_step": "Volume step (up/down)",
+        "select_source": "Select source",
+        "stop": "Stop",
+        "clear_playlist": "Clear playlist",
+        "play": "Play",
+        "shuffle_set": "Shuffle",
+        "select_sound_mode": "Select sound mode",
+        "browse_media": "Browse media",
+        "repeat_set": "Repeat",
+        "grouping": "Grouping",
+        "media_announce": "Media announce",
+        "media_enqueue": "Media enqueue",
+        "search_media": "Search media"
       }
     }
   },
