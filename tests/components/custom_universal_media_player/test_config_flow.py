@@ -54,6 +54,7 @@ from homeassistant.const import (
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers import config_validation as cv, issue_registry as ir
+from homeassistant.helpers.selector import ObjectSelector  # pyright: ignore[reportUnknownVariableType]
 
 from .conftest import CHILD_SPEAKER, CHILD_TV, build_config_entry
 
@@ -299,7 +300,7 @@ async def test_guided_configuration_warns_before_losing_custom_commands(
     result = await hass.config_entries.flow.async_configure(
         flow_id,
         {
-            CONF_COMMANDS: (
+            CONF_COMMANDS: yaml.safe_load(
                 "turn_on:\n"
                 f"  action: {MEDIA_PLAYER_DOMAIN}.turn_on\n"
                 "  target:\n"
@@ -329,7 +330,7 @@ async def test_custom_yaml_commands_are_stored(hass: HomeAssistant) -> None:
     result = await hass.config_entries.flow.async_configure(
         flow_id,
         {
-            CONF_COMMANDS: (
+            CONF_COMMANDS: yaml.safe_load(
                 f"turn_on:\n  action: {MEDIA_PLAYER_DOMAIN}.turn_on\n  target:\n    entity_id: {CHILD_TV}\n"
             ),
         },
@@ -355,7 +356,7 @@ async def test_custom_yaml_commands_keep_templates_as_strings(hass: HomeAssistan
     await hass.config_entries.flow.async_configure(
         flow_id,
         {
-            CONF_COMMANDS: (
+            CONF_COMMANDS: yaml.safe_load(
                 "volume_set:\n"
                 f"  action: {MEDIA_PLAYER_DOMAIN}.volume_set\n"
                 "  target:\n"
@@ -373,16 +374,20 @@ async def test_custom_yaml_commands_keep_templates_as_strings(hass: HomeAssistan
 
 
 async def test_custom_yaml_commands_can_be_cleared(hass: HomeAssistant) -> None:
-    """Submitting an empty textarea removes every command."""
+    """Submitting an empty editor removes every command."""
     flow_id = await start_flow(hass)
     await choose(hass, flow_id, "config_custom")
     await hass.config_entries.flow.async_configure(
         flow_id,
-        {CONF_COMMANDS: f"turn_on:\n  action: {MEDIA_PLAYER_DOMAIN}.turn_on\n  target:\n    entity_id: {CHILD_TV}\n"},
+        {
+            CONF_COMMANDS: yaml.safe_load(
+                f"turn_on:\n  action: {MEDIA_PLAYER_DOMAIN}.turn_on\n  target:\n    entity_id: {CHILD_TV}\n"
+            )
+        },
     )
 
     await choose(hass, flow_id, "config_custom")
-    result = await hass.config_entries.flow.async_configure(flow_id, {CONF_COMMANDS: ""})
+    result = await hass.config_entries.flow.async_configure(flow_id, {CONF_COMMANDS: {}})
     assert result["type"] is FlowResultType.MENU
 
     result = await choose(hass, flow_id, "config_save")
@@ -392,7 +397,7 @@ async def test_custom_yaml_commands_can_be_cleared(hass: HomeAssistant) -> None:
 @pytest.mark.parametrize(
     ("raw_yaml", "error", "problem"),
     [
-        ("turn_on: [", "invalid_yaml", None),
+        ("- turn_on", "invalid_yaml", None),
         ("turn_on: not-a-command", "invalid_action", None),
         (
             f"turn_onn:\n  action: {MEDIA_PLAYER_DOMAIN}.turn_on\n  target:\n    entity_id: {CHILD_TV}\n",
@@ -417,16 +422,76 @@ async def test_custom_yaml_commands_are_rejected(
     error: str,
     problem: str | None,
 ) -> None:
-    """Broken YAML, unknown keys, entities and actions are all caught."""
+    """A value that is not a mapping, unknown keys, entities and actions are all caught."""
     flow_id = await start_flow(hass)
     await choose(hass, flow_id, "config_custom")
 
-    result = await hass.config_entries.flow.async_configure(flow_id, {CONF_COMMANDS: raw_yaml})
+    result = await hass.config_entries.flow.async_configure(flow_id, {CONF_COMMANDS: yaml.safe_load(raw_yaml)})
 
     assert result["type"] is FlowResultType.FORM
     assert result["errors"] == {"base": error}
     if problem is not None:
         assert problem in result["description_placeholders"]["problems"]
+
+
+def _editor_suggestion(result: dict[str, Any], field: str) -> Any:
+    """Read back the value suggested for a YAML editor field."""
+    suggestions = {
+        str(key): key.description["suggested_value"]
+        for key in result["data_schema"].schema
+        if key.description and "suggested_value" in key.description
+    }
+    return suggestions[field]
+
+
+async def test_custom_yaml_commands_editor_is_prefilled_with_the_stored_commands(hass: HomeAssistant) -> None:
+    """The YAML editor gets the stored commands as an object, not as text."""
+    flow_id = await start_flow(hass)
+    result = await choose(hass, flow_id, "config_custom")
+    assert _editor_suggestion(result, CONF_COMMANDS) == {}
+    assert all(isinstance(selector, ObjectSelector) for selector in result["data_schema"].schema.values())
+
+    await hass.config_entries.flow.async_configure(
+        flow_id,
+        {
+            CONF_COMMANDS: {
+                SERVICE_TURN_ON: {"action": f"{MEDIA_PLAYER_DOMAIN}.turn_on", "target": {"entity_id": CHILD_TV}}
+            }
+        },
+    )
+    result = await choose(hass, flow_id, "config_custom")
+
+    assert _editor_suggestion(result, CONF_COMMANDS) == {
+        SERVICE_TURN_ON: {"action": f"{MEDIA_PLAYER_DOMAIN}.turn_on", "target": {"entity_id": [CHILD_TV]}},
+    }
+
+
+async def test_rejected_commands_are_shown_again_as_submitted(hass: HomeAssistant) -> None:
+    """After an error the editor shows what was submitted, not the stored commands."""
+    flow_id = await start_flow(hass)
+    await choose(hass, flow_id, "config_custom")
+    submitted = {"turn_onn": {"action": f"{MEDIA_PLAYER_DOMAIN}.turn_on", "target": {"entity_id": CHILD_TV}}}
+
+    result = await hass.config_entries.flow.async_configure(flow_id, {CONF_COMMANDS: submitted})
+
+    assert result["errors"] == {"base": "invalid_commands"}
+    assert _editor_suggestion(result, CONF_COMMANDS) == submitted
+
+
+async def test_attributes_editor_is_prefilled_and_shows_rejected_input(hass: HomeAssistant) -> None:
+    """The attributes editor gets the stored overrides, or the rejected ones after an error."""
+    flow_id = await start_flow(hass)
+    await choose(hass, flow_id, "config_attributes")
+    stored = {ATTR_INPUT_SOURCE_LIST: f"{CHILD_TV}|{ATTR_INPUT_SOURCE_LIST}"}
+    await hass.config_entries.flow.async_configure(flow_id, {CONF_ATTRS: stored})
+
+    result = await choose(hass, flow_id, "config_attributes")
+    assert _editor_suggestion(result, CONF_ATTRS) == stored
+
+    rejected = {"source_list": "media_player.nope|source_list"}
+    result = await hass.config_entries.flow.async_configure(flow_id, {CONF_ATTRS: rejected})
+    assert result["errors"] == {"base": "invalid_commands"}
+    assert _editor_suggestion(result, CONF_ATTRS) == rejected
 
 
 async def test_attributes_yaml_is_stored(hass: HomeAssistant) -> None:
@@ -438,7 +503,7 @@ async def test_attributes_yaml_is_stored(hass: HomeAssistant) -> None:
 
     result = await hass.config_entries.flow.async_configure(
         flow_id,
-        {CONF_ATTRS: f"{ATTR_INPUT_SOURCE_LIST}: {CHILD_TV}|{ATTR_INPUT_SOURCE_LIST}\n"},
+        {CONF_ATTRS: yaml.safe_load(f"{ATTR_INPUT_SOURCE_LIST}: {CHILD_TV}|{ATTR_INPUT_SOURCE_LIST}\n")},
     )
     assert result["type"] is FlowResultType.MENU
 
@@ -454,19 +519,19 @@ async def test_attributes_yaml_can_be_cleared(hass: HomeAssistant) -> None:
     flow_id = await start_flow(hass)
     await choose(hass, flow_id, "config_attributes")
 
-    result = await hass.config_entries.flow.async_configure(flow_id, {CONF_ATTRS: ""})
+    result = await hass.config_entries.flow.async_configure(flow_id, {CONF_ATTRS: {}})
     assert result["type"] is FlowResultType.MENU
 
     result = await choose(hass, flow_id, "config_save")
     assert result["data"][CONF_ATTRS] == {}
 
 
-async def test_attributes_yaml_rejects_invalid_yaml(hass: HomeAssistant) -> None:
-    """Attributes that don't parse are reported on the form."""
+async def test_attributes_yaml_rejects_a_value_that_is_not_a_mapping(hass: HomeAssistant) -> None:
+    """Attributes that are not a mapping are reported on the form."""
     flow_id = await start_flow(hass)
     await choose(hass, flow_id, "config_attributes")
 
-    result = await hass.config_entries.flow.async_configure(flow_id, {CONF_ATTRS: "source_list: ["})
+    result = await hass.config_entries.flow.async_configure(flow_id, {CONF_ATTRS: ["source_list"]})
 
     assert result["type"] is FlowResultType.FORM
     assert result["errors"] == {"base": "invalid_yaml"}
@@ -479,7 +544,7 @@ async def test_attributes_yaml_rejects_unknown_entities(hass: HomeAssistant) -> 
 
     result = await hass.config_entries.flow.async_configure(
         flow_id,
-        {CONF_ATTRS: "source_list: media_player.nope|source_list\n"},
+        {CONF_ATTRS: yaml.safe_load("source_list: media_player.nope|source_list\n")},
     )
 
     assert result["errors"] == {"base": "invalid_commands"}
@@ -496,7 +561,7 @@ async def test_attributes_yaml_only_warns_about_unknown_attributes(
 
     result = await hass.config_entries.flow.async_configure(
         flow_id,
-        {CONF_ATTRS: f"{ATTR_MEDIA_VOLUME_MUTED}: {CHILD_TV}|{ATTR_MEDIA_VOLUME_MUTED}\n"},
+        {CONF_ATTRS: yaml.safe_load(f"{ATTR_MEDIA_VOLUME_MUTED}: {CHILD_TV}|{ATTR_MEDIA_VOLUME_MUTED}\n")},
     )
 
     assert result["type"] is FlowResultType.MENU
@@ -888,7 +953,9 @@ async def test_guided_picker_keeps_an_action_the_children_do_not_support(
     await hass.config_entries.flow.async_configure(
         flow_id,
         {
-            CONF_COMMANDS: (f"join:\n  action: {MEDIA_PLAYER_DOMAIN}.join\n  target:\n    entity_id: {CHILD_TV}\n"),
+            CONF_COMMANDS: yaml.safe_load(
+                f"join:\n  action: {MEDIA_PLAYER_DOMAIN}.join\n  target:\n    entity_id: {CHILD_TV}\n"
+            ),
         },
     )
 
@@ -909,7 +976,7 @@ async def test_guided_picker_drops_a_command_targeting_a_dropped_child(
     await hass.config_entries.flow.async_configure(
         flow_id,
         {
-            CONF_COMMANDS: (
+            CONF_COMMANDS: yaml.safe_load(
                 f"turn_on:\n  action: {MEDIA_PLAYER_DOMAIN}.turn_on\n  target:\n    entity_id: {CHILD_SPEAKER}\n"
             ),
         },
@@ -930,7 +997,7 @@ async def test_attribute_override_without_an_attribute_name_is_not_checked(
 
     result = await hass.config_entries.flow.async_configure(
         flow_id,
-        {CONF_ATTRS: f"state: {CHILD_TV}\n"},
+        {CONF_ATTRS: yaml.safe_load(f"state: {CHILD_TV}\n")},
     )
 
     assert result["type"] is FlowResultType.MENU
@@ -944,7 +1011,7 @@ async def test_export_shows_the_equivalent_yaml(hass: HomeAssistant) -> None:
     await hass.config_entries.flow.async_configure(
         flow_id,
         {
-            CONF_COMMANDS: (
+            CONF_COMMANDS: yaml.safe_load(
                 f"turn_on:\n  action: {MEDIA_PLAYER_DOMAIN}.turn_on\n  target:\n    entity_id: {CHILD_TV}\n"
                 f'play_media:\n  action: {MEDIA_PLAYER_DOMAIN}.play_media\n  target:\n    entity_id: {CHILD_TV}\n  data:\n    media_content_id: "{{{{ media_id }}}}"\n'
             ),

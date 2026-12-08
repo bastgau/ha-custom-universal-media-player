@@ -5,7 +5,7 @@ Runs lint/format checks, validates strings.json/translations JSON, imports
 all modules against the real installed homeassistant package, and exercises
 a set of regression scenarios for config_flow.py - in particular the "form
 redisplays the user's own input after a validation error" behavior, which
-has regressed more than once for the YAML textarea screens.
+has regressed more than once for the YAML editor screens.
 
 Usage: scripts/check_config_flow
 """
@@ -17,6 +17,7 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+from typing import Any
 
 ROOT = Path(__file__).resolve().parent.parent
 COMPONENT_DIR = ROOT / "custom_components" / "custom_universal_media_player"
@@ -40,6 +41,25 @@ def report(label: str, ok: bool, detail: str = "") -> None:
         if detail:
             print(f"       {detail}")
         FAILURES.append(label)
+
+
+def editor_value(raw_yaml: str) -> Any:
+    """Parse YAML the way the frontend's YAML editor does before sending it.
+
+    The commands and attributes screens use an ObjectSelector, rendered as
+    Home Assistant's YAML editor: the browser parses the text and the flow
+    receives the resulting object, never the text itself.
+
+    Args:
+        raw_yaml: The text typed in the editor.
+
+    Returns:
+        The parsed value, or an empty mapping for an empty editor.
+
+    """
+    import yaml  # noqa: PLC0415
+
+    return yaml.safe_load(raw_yaml) if raw_yaml else {}
 
 
 def run_ruff() -> None:
@@ -134,19 +154,21 @@ def _make_flow(
 
 
 def check_yaml_screens_preserve_input_on_error() -> None:
-    """Regression test: YAML textarea screens must echo back invalid input.
+    """Regression test: YAML editor screens must echo back rejected input.
 
     Both the "Custom configuration" (commands) and "Attributes" screens use
-    a raw YAML textarea. On a validation error, the redisplayed form must
-    show exactly what the user submitted - not the previously saved value,
-    and not a blank field. This has regressed twice already.
+    a YAML editor. On a validation error, the redisplayed form must show
+    what the user submitted - not the previously saved value, and not a
+    blank field. This has regressed twice already.
     """
     import custom_universal_media_player.config_flow as cf  # noqa: PLC0415
     from custom_universal_media_player.const import CONF_ATTRS, CONF_CHILDREN, CONF_COMMANDS  # noqa: PLC0415
 
     async def _check_commands_review() -> None:
         flow = _make_flow(cf, {CONF_CHILDREN: []})
-        bad_yaml = "turn_on:\n  action: media_player.turn_on\n  target:\n    entity_id: media_player.does_not_exist\n"
+        bad_yaml = editor_value(
+            "turn_on:\n  action: media_player.turn_on\n  target:\n    entity_id: media_player.does_not_exist\n",
+        )
         result = await flow.async_step_config_commands_custom({CONF_COMMANDS: bad_yaml})
         schema = result["data_schema"]
         suggested = next(iter(schema.schema)).description["suggested_value"]
@@ -158,7 +180,7 @@ def check_yaml_screens_preserve_input_on_error() -> None:
 
     async def _check_attributes() -> None:
         flow = _make_flow(cf, {})
-        bad_yaml = "state: [unbalanced\n"
+        bad_yaml = ["state"]
         result = await flow.async_step_config_attributes_custom({CONF_ATTRS: bad_yaml})
         schema = result["data_schema"]
         suggested = next(iter(schema.schema)).description["suggested_value"]
@@ -173,14 +195,14 @@ def check_yaml_screens_preserve_input_on_error() -> None:
 
 
 def check_yaml_screens_have_no_static_default() -> None:
-    """Regression test: YAML textarea fields must not use a static default.
+    """Regression test: YAML editor fields must not use a static default.
 
     A probatio.Optional(key, default=...) field is silently re-filled by the
-    frontend even after the user clears the textarea and submits it empty,
+    frontend even after the user clears the editor and submits it empty,
     because "empty" is treated as "revert to default" rather than as a real
     empty value. The preview must be passed as a suggested_value instead
     (via add_suggested_values_to_schema), which is a pure UI hint and is
-    never re-injected - only that way does submitting an empty textarea
+    never re-injected - only that way does submitting an empty editor
     actually clear the stored commands/attributes.
     """
     import probatio  # noqa: PLC0415
@@ -193,7 +215,7 @@ def check_yaml_screens_have_no_static_default() -> None:
         field = next(iter(flow._commands_review_schema()[0].schema))  # noqa: SLF001
         no_static_default = field.default is probatio.UNDEFINED
 
-        await flow.async_step_config_commands_custom({CONF_COMMANDS: ""})
+        await flow.async_step_config_commands_custom({CONF_COMMANDS: editor_value("")})
         report(
             "config_commands_custom: no static default, and empty submission clears commands",
             no_static_default and flow._data.get(CONF_COMMANDS) == {},  # noqa: SLF001
@@ -206,7 +228,7 @@ def check_yaml_screens_have_no_static_default() -> None:
         field = next(iter(result["data_schema"].schema))
         no_static_default = field.default is probatio.UNDEFINED
 
-        await flow.async_step_config_attributes_custom({CONF_ATTRS: ""})
+        await flow.async_step_config_attributes_custom({CONF_ATTRS: editor_value("")})
         report(
             "config_attributes_custom: no static default, and empty submission clears attributes",
             no_static_default and flow._data.get(CONF_ATTRS) == {},  # noqa: SLF001
@@ -283,7 +305,7 @@ def check_empty_entity_id_does_not_crash() -> None:
         flow = _make_flow(cf, {})
         raw_yaml = "media_next_track:\n  action: media_player.media_next_track\n  target:\n    entity_id:\n    -\n"
         try:
-            result = await flow.async_step_config_commands_custom({CONF_COMMANDS: raw_yaml})
+            result = await flow.async_step_config_commands_custom({CONF_COMMANDS: editor_value(raw_yaml)})
         except AttributeError as err:
             report("config_commands_custom: null entity_id in list does not crash", False, str(err))
             return
@@ -315,7 +337,7 @@ def check_command_validation_is_cumulative() -> None:
             "  target:\n"
             "    entity_id: media_player.does_not_exist\n"
         )
-        result = await flow.async_step_config_commands_custom({CONF_COMMANDS: raw_yaml})
+        result = await flow.async_step_config_commands_custom({CONF_COMMANDS: editor_value(raw_yaml)})
         problems = result.get("description_placeholders", {}).get("problems", "")
         ok = "unknown command" in problems and "unknown entity" in problems and "unknown action" in problems
         report(
@@ -336,7 +358,7 @@ def check_command_validation_is_cumulative() -> None:
         raw_yaml = (
             "not_a_real_command:\n  action: media_player.turn_on\n  target:\n    entity_id: media_player.bedroom\n"
         )
-        result = await flow.async_step_config_commands_custom({CONF_COMMANDS: raw_yaml})
+        result = await flow.async_step_config_commands_custom({CONF_COMMANDS: editor_value(raw_yaml)})
         report(
             "config_commands_custom: unrecognized command key is rejected",
             result.get("errors", {}).get("base") == "invalid_commands",
@@ -362,7 +384,7 @@ def check_attributes_validation() -> None:
 
     async def _check_unknown_entity_blocks() -> None:
         flow = _make_flow(cf, {})
-        result = await flow.async_step_config_attributes_custom({CONF_ATTRS: "state: media_player.does_not_exist\n"})
+        result = await flow.async_step_config_attributes_custom({CONF_ATTRS: editor_value("state: media_player.does_not_exist\n")})
         problems = result.get("description_placeholders", {}).get("problems", "")
         report(
             "config_attributes_custom: unknown entity blocks saving",
@@ -382,7 +404,7 @@ def check_attributes_validation() -> None:
             known_entities={"media_player.bedroom"},
         )
         result = await flow.async_step_config_attributes_custom(
-            {CONF_ATTRS: "volume_level: media_player.bedroom|volume_level\n"},
+            {CONF_ATTRS: editor_value("volume_level: media_player.bedroom|volume_level\n")},
         )
         report(
             "config_attributes_custom: missing attribute name does not block saving",
@@ -396,7 +418,7 @@ def check_attributes_validation() -> None:
             {},
             with_attributes={"media_player.bedroom": {"volume_level": 0.5}},
         )
-        await flow.async_step_config_attributes_custom({CONF_ATTRS: "volume_level: media_player.bedroom|volume_level\n"})
+        await flow.async_step_config_attributes_custom({CONF_ATTRS: editor_value("volume_level: media_player.bedroom|volume_level\n")})
         result = await flow.async_step_config_attributes_custom()
         report(
             "config_attributes_custom: missing attribute name is not shown in the UI",
@@ -409,39 +431,37 @@ def check_attributes_validation() -> None:
     asyncio.run(_check_missing_attribute_not_in_ui())
 
 
-def check_yaml_preview_is_readable() -> None:
-    """Regression test: a multi-line value must redisplay as a block scalar.
+def check_yaml_editor_is_prefilled_with_the_stored_object() -> None:
+    """Regression test: the YAML editors get the stored mapping, not text.
 
-    PyYAML's default for a string holding newlines is a double-quoted scalar
-    with "\\n" escapes and line continuations. A templated command survived
-    that round-trip, but came back unreadable - and these screens exist to be
-    edited by hand.
+    The frontend's YAML editor dumps the object it is given; handing it a
+    YAML string would show that string as one quoted scalar.
     """
     import custom_universal_media_player.config_flow as cf  # noqa: PLC0415
+    from custom_universal_media_player.const import CONF_ATTRS, CONF_COMMANDS  # noqa: PLC0415
 
-    import yaml  # noqa: PLC0415
+    commands = {"volume_set": {"action": "media_player.volume_set", "data": {"volume_level": "{{ volume_level }}"}}}
+    attrs = {"state": "media_player.bedroom"}
 
-    commands = {
-        "turn_off": {"action": "{% if is_state('input_select.x', 'a') %}\nscript.a\n{% else %}\nscript.b\n{% endif %}"},
-        "volume_set": {"action": "media_player.volume_set", "data": {"volume_level": "{{ volume_level }}"}},
-    }
-    preview = cf._to_yaml(commands)  # noqa: SLF001
+    async def _check() -> None:
+        flow = _make_flow(cf, {CONF_COMMANDS: commands, CONF_ATTRS: attrs})
+        result = await flow.async_step_config_commands_custom()
+        suggested = next(iter(result["data_schema"].schema)).description["suggested_value"]
+        report(
+            "yaml editor: commands are suggested as the stored mapping",
+            suggested == commands,
+            f"expected {commands!r}, got {suggested!r}",
+        )
 
-    report(
-        "yaml preview: a multi-line value uses a block scalar",
-        "action: |" in preview and "\\n" not in preview,
-        f"expected a block scalar, got:\n{preview}",
-    )
-    report(
-        "yaml preview: what is redisplayed parses back unchanged",
-        yaml.safe_load(preview) == commands,
-        f"round-trip changed the commands:\n{preview}",
-    )
-    report(
-        "yaml preview: an empty mapping stays an empty textarea",
-        cf._to_yaml({}) == "",  # noqa: SLF001
-        "an empty mapping must not render as '{}'",
-    )
+        result = await flow.async_step_config_attributes_custom()
+        suggested = next(iter(result["data_schema"].schema)).description["suggested_value"]
+        report(
+            "yaml editor: attributes are suggested as the stored mapping",
+            suggested == attrs,
+            f"expected {attrs!r}, got {suggested!r}",
+        )
+
+    asyncio.run(_check())
 
 
 def check_templated_commands_do_not_crash() -> None:
@@ -564,7 +584,7 @@ def main() -> int:
     check_empty_entity_id_does_not_crash()
     check_command_validation_is_cumulative()
     check_attributes_validation()
-    check_yaml_preview_is_readable()
+    check_yaml_editor_is_prefilled_with_the_stored_object()
     check_templated_commands_do_not_crash()
     check_active_child_template_accepts_none()
 

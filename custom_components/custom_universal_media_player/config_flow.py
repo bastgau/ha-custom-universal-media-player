@@ -55,6 +55,7 @@ from homeassistant.helpers.selector import (
     BooleanSelector,  # pyright: ignore[reportUnknownVariableType]
     EntitySelector,  # pyright: ignore[reportUnknownVariableType]
     EntitySelectorConfig,
+    ObjectSelector,  # pyright: ignore[reportUnknownVariableType]
     SelectSelector,  # pyright: ignore[reportUnknownVariableType]
     SelectSelectorConfig,
     SelectSelectorMode,
@@ -192,19 +193,12 @@ def _category_section(category: str) -> str:
     return f"category_{category}"
 
 
-class _BlockStringDumper(yaml.SafeDumper):
-    """A SafeDumper that writes a multi-line string as a "|" block scalar.
-
-    Left to itself, PyYAML renders a string holding newlines as a
-    double-quoted scalar, with escaped newlines and line continuations. A
-    templated command survives the round-trip that way, but comes back
-    unreadable - and these screens exist to be edited by hand.
-
-    """
-
-
 def _represent_str(dumper: yaml.SafeDumper, data: str) -> yaml.ScalarNode:
     """Represent a string, using a block scalar when it spans several lines.
+
+    Left to itself, PyYAML renders a string holding newlines as a
+    double-quoted scalar, with escaped newlines and line continuations: valid,
+    but unreadable in an export meant to be pasted and edited by hand.
 
     Args:
         dumper (yaml.SafeDumper): The dumper doing the serialization.
@@ -215,28 +209,6 @@ def _represent_str(dumper: yaml.SafeDumper, data: str) -> yaml.ScalarNode:
 
     """
     return dumper.represent_scalar("tag:yaml.org,2002:str", data, style="|" if "\n" in data else None)  # pyright: ignore[reportUnknownMemberType]
-
-
-_BlockStringDumper.add_representer(str, _represent_str)
-
-
-def _to_yaml(value: dict[str, Any]) -> str:
-    """Serialize a command or attribute mapping for the raw YAML screens.
-
-    The json round-trip drops anything that is not plain JSON data (an
-    OrderedDict, a tuple) so the dump stays free of Python-specific tags.
-
-    Args:
-        value (dict[str, Any]): The mapping to serialize.
-
-    Returns:
-        str: The YAML text, or an empty string when there is nothing to show.
-
-    """
-    if not value:
-        return ""
-
-    return yaml.dump(json.loads(json.dumps(value)), Dumper=_BlockStringDumper, sort_keys=False, allow_unicode=True)
 
 
 class _IndentedBlockStringDumper(yaml.SafeDumper):
@@ -1099,15 +1071,15 @@ class CustomUniversalMediaPlayerConfigFlow(ConfigFlow, domain=DOMAIN):  # pylint
         problems: list[str] = []
 
         if user_input is not None:
-            raw_yaml = user_input.get(CONF_COMMANDS, "")
+            # The YAML editor parses the text in the browser and sends the
+            # resulting object, never text that does not parse.
+            parsed = user_input.get(CONF_COMMANDS)
 
-            if not raw_yaml:
+            if not parsed:
                 self._data[CONF_COMMANDS] = {}
                 return await self.async_step_config_menu()
 
-            try:
-                parsed = yaml.safe_load(raw_yaml)
-            except yaml.YAMLError:
+            if not isinstance(parsed, dict):
                 errors["base"] = "invalid_yaml"
             else:
                 try:
@@ -1136,11 +1108,11 @@ class CustomUniversalMediaPlayerConfigFlow(ConfigFlow, domain=DOMAIN):  # pylint
                 return await self.async_step_config_menu()
 
         description_placeholders = {"problems": _format_problems(problems)}
-        schema, preview_yaml = self._commands_review_schema(user_input if errors else None)
+        schema, preview = self._commands_review_schema(user_input if errors else None)
 
         return self.async_show_form(
             step_id="config_commands_custom",
-            data_schema=self.add_suggested_values_to_schema(schema, {CONF_COMMANDS: preview_yaml}),
+            data_schema=self.add_suggested_values_to_schema(schema, {CONF_COMMANDS: preview}),
             errors=errors,
             description_placeholders=description_placeholders,
         )
@@ -1213,29 +1185,29 @@ class CustomUniversalMediaPlayerConfigFlow(ConfigFlow, domain=DOMAIN):  # pylint
 
         return unknown
 
-    def _commands_review_schema(self, user_input: dict[str, Any] | None = None) -> tuple[probatio.Schema, str]:
-        """Build the review step schema, a single YAML textarea for all commands.
+    def _commands_review_schema(self, user_input: dict[str, Any] | None = None) -> tuple[probatio.Schema, Any]:
+        """Build the review step schema, a single YAML editor for all commands.
+
+        An ObjectSelector with no fields is rendered as Home Assistant's YAML
+        editor, which highlights YAML and Jinja, flags syntax errors and
+        completes entity ids; it hands the parsed object to the flow.
 
         The field has no schema default: it's pre-filled via a suggested_value
-        instead, so clearing the textarea and submitting it empty is respected
+        instead, so clearing the editor and submitting it empty is respected
         instead of the frontend silently reverting to the previous value.
 
         Args:
             user_input (dict[str, Any] | None): The previously submitted (invalid) form data, if any, so the form can be redisplayed with what the user typed instead of reverting to the previously saved commands.
 
         Returns:
-            tuple[probatio.Schema, str]: A tuple of the probatio schema for the review form, and the
+            tuple[probatio.Schema, Any]: A tuple of the probatio schema for the review form, and the
             suggested value to overlay on it.
 
         """
-        if user_input is not None:
-            preview_yaml = user_input.get(CONF_COMMANDS, "")
-        else:
-            existing_commands: dict[str, Any] = self._data.get(CONF_COMMANDS, {})
-            preview_yaml = _to_yaml(existing_commands)
+        preview: Any = user_input.get(CONF_COMMANDS) if user_input is not None else self._data.get(CONF_COMMANDS)
 
-        schema = probatio.Schema({probatio.Optional(CONF_COMMANDS): TextSelector(TextSelectorConfig(multiline=True))})
-        return schema, preview_yaml
+        schema = probatio.Schema({probatio.Optional(CONF_COMMANDS): ObjectSelector()})
+        return schema, preview or {}
 
     async def async_step_config_attributes_custom(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """Handle the raw YAML attribute overrides step.
@@ -1251,13 +1223,14 @@ class CustomUniversalMediaPlayerConfigFlow(ConfigFlow, domain=DOMAIN):  # pylint
         problems: list[str] = []
 
         if user_input is not None:
-            raw = user_input.get(CONF_ATTRS, "")
+            # Parsed in the browser by the YAML editor, as for the commands.
+            raw = user_input.get(CONF_ATTRS)
             parsed_attrs: dict[str, Any] = {}
 
             if raw:
                 try:
-                    parsed_attrs = ATTRS_SCHEMA(yaml.safe_load(raw))
-                except (yaml.YAMLError, probatio.Invalid):
+                    parsed_attrs = ATTRS_SCHEMA(raw)
+                except probatio.Invalid:
                     errors["base"] = "invalid_yaml"
                 else:
                     unknown_entities = self._find_unknown_attribute_entities(parsed_attrs)
@@ -1283,19 +1256,15 @@ class CustomUniversalMediaPlayerConfigFlow(ConfigFlow, domain=DOMAIN):  # pylint
                 self._data[CONF_ATTRS] = parsed_attrs
                 return await self.async_step_config_menu()
 
-        if errors:
-            preview_yaml = user_input.get(CONF_ATTRS, "") if user_input else ""
-        else:
-            existing_attrs: dict[str, Any] = self._data.get(CONF_ATTRS, {})
-            preview_yaml = _to_yaml(existing_attrs)
+        preview: Any = (user_input.get(CONF_ATTRS) if user_input else None) if errors else self._data.get(CONF_ATTRS)
 
         description_placeholders = {"problems": _format_problems(problems)}
 
-        schema = probatio.Schema({probatio.Optional(CONF_ATTRS): TextSelector(TextSelectorConfig(multiline=True))})
+        schema = probatio.Schema({probatio.Optional(CONF_ATTRS): ObjectSelector()})
 
         return self.async_show_form(
             step_id="config_attributes_custom",
-            data_schema=self.add_suggested_values_to_schema(schema, {CONF_ATTRS: preview_yaml}),
+            data_schema=self.add_suggested_values_to_schema(schema, {CONF_ATTRS: preview or {}}),
             errors=errors,
             description_placeholders=description_placeholders,
         )
