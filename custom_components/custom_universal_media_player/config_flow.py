@@ -47,6 +47,7 @@ from homeassistant.const import (
     SERVICE_VOLUME_SET,
     SERVICE_VOLUME_UP,
 )
+from homeassistant.core import HomeAssistant, async_get_hass
 from homeassistant.data_entry_flow import SectionConfig, section
 from homeassistant.exceptions import TemplateError
 from homeassistant.helpers import config_validation as cv
@@ -149,6 +150,10 @@ DEVICE_CLASS_OPTIONS: tuple[str, ...] = tuple(
         key=lambda value: DEVICE_CLASS_LABELS[value],
     ),
 )
+
+# Translation keys under config.error, raised by the YAML editors' schemas.
+ERROR_INVALID_YAML = "invalid_yaml"
+ERROR_INVALID_ACTION = "invalid_action"
 
 ACTION_OPTIONS: tuple[str, ...] = tuple(sorted(f"{MEDIA_PLAYER_DOMAIN}.{key}" for key in KNOWN_COMMAND_KEYS))
 
@@ -391,6 +396,259 @@ def _is_simple_command(command: dict[str, Any] | None) -> bool:
         return False
 
     return _extract_entity_id(command) is not None
+
+
+def _find_unknown_command_keys(commands: dict[str, Any]) -> set[str]:
+    """Find command keys that don't match a known command.
+
+    Args:
+        commands (dict[str, Any]): The command key to command dict mapping.
+
+    Returns:
+        set[str]: The set of keys that are not one of the known commands (e.g. a
+        typo like "media_next_trackk"), which would otherwise silently
+        have no effect.
+
+    """
+    return set(commands) - set(KNOWN_COMMAND_KEYS)
+
+
+def _find_unknown_command_entities(hass: HomeAssistant, commands: dict[str, Any]) -> set[str]:
+    """Find target entity_ids referenced in commands that don't exist.
+
+    Args:
+        hass (HomeAssistant): The Home Assistant instance to look the entities up in.
+        commands (dict[str, Any]): The command key to command dict mapping.
+
+    Returns:
+        set[str]: The set of entity_ids referenced in a target that have no
+        matching state in Home Assistant.
+
+    """
+    unknown: set[str] = set()
+
+    for command in commands.values():
+        entity_id: Any = _static_target(command).get("entity_id")
+        entity_ids: list[Any] = (
+            cast("list[Any]", entity_id) if isinstance(entity_id, list) else [entity_id] if entity_id else []
+        )
+
+        for candidate in entity_ids:
+            if isinstance(candidate, Template):
+                # Which entity it points at is only known at call time.
+                continue
+            if not candidate or hass.states.get(candidate) is None:
+                unknown.add(candidate or "(empty)")
+
+    return unknown
+
+
+def _find_unknown_command_actions(hass: HomeAssistant, commands: dict[str, Any]) -> set[str]:
+    """Find actions referenced in commands that don't match a registered service.
+
+    Args:
+        hass (HomeAssistant): The Home Assistant instance to look the services up in.
+        commands (dict[str, Any]): The command key to command dict mapping.
+
+    Returns:
+        set[str]: The set of "domain.service" actions that have no matching
+        registered Home Assistant service.
+
+    """
+    unknown: set[str] = set()
+
+    for command in commands.values():
+        action = command.get("action")
+        if not isinstance(action, str) or "." not in action:
+            # A templated action names its service only at call time.
+            continue
+
+        domain, _, service = action.partition(".")
+        if not hass.services.has_service(domain, service):
+            unknown.add(action)
+
+    return unknown
+
+
+def _command_problems(hass: HomeAssistant, commands: dict[str, Any]) -> list[str]:
+    """List what is wrong with commands that already passed CMD_SCHEMA.
+
+    Args:
+        hass (HomeAssistant): The Home Assistant instance to check entities and actions against.
+        commands (dict[str, Any]): The validated command key to command dict mapping.
+
+    Returns:
+        list[str]: One readable line per kind of problem (unknown command keys,
+        entities, actions), empty when the commands are valid.
+
+    """
+    problems: list[str] = []
+
+    unknown_keys = _find_unknown_command_keys(commands)
+    if unknown_keys:
+        problems.append(f"unknown command(s): {', '.join(sorted(unknown_keys))}")
+
+    unknown_entities = _find_unknown_command_entities(hass, commands)
+    if unknown_entities:
+        problems.append(f"unknown entity/entities: {', '.join(sorted(unknown_entities))}")
+
+    unknown_actions = _find_unknown_command_actions(hass, commands)
+    if unknown_actions:
+        problems.append(f"unknown action(s): {', '.join(sorted(unknown_actions))}")
+
+    return problems
+
+
+def _parse_attribute_value(value: str) -> tuple[list[str], str | None]:
+    """Split an attribute override value into its entity_ids and attribute name.
+
+    Args:
+        value (str): The raw value, e.g. "media_player.a-media_player.b|volume_level" or just "media_player.a" (state lookup, no attribute).
+
+    Returns:
+        tuple[list[str], str | None]: A tuple of the list of referenced entity_ids and the optional
+        attribute name.
+
+    """
+    entity_part, _, attr_part = value.partition("|")
+    entity_ids = [entity_id.strip() for entity_id in entity_part.split("-") if entity_id.strip()]
+    return entity_ids, attr_part.strip() or None
+
+
+def _find_unknown_attribute_entities(hass: HomeAssistant, attrs: dict[str, Any]) -> set[str]:
+    """Find entity_ids referenced in attribute overrides that don't exist.
+
+    Args:
+        hass (HomeAssistant): The Home Assistant instance to look the entities up in.
+        attrs (dict[str, Any]): The attribute name to "entity_id|attribute" mapping.
+
+    Returns:
+        set[str]: The set of entity_ids that have no matching state in Home
+        Assistant.
+
+    """
+    unknown: set[str] = set()
+
+    for value in attrs.values():
+        entity_ids, _attr_name = _parse_attribute_value(value)
+        for entity_id in entity_ids:
+            if hass.states.get(entity_id) is None:
+                unknown.add(entity_id)
+
+    return unknown
+
+
+def _attribute_problems(hass: HomeAssistant, attrs: dict[str, Any]) -> list[str]:
+    """List what is wrong with attribute overrides that already passed ATTRS_SCHEMA.
+
+    Args:
+        hass (HomeAssistant): The Home Assistant instance to check entities against.
+        attrs (dict[str, Any]): The validated attribute name to "entity_id|attribute" mapping.
+
+    Returns:
+        list[str]: One readable line per kind of problem (unknown entities),
+        empty when the overrides are valid.
+
+    """
+    unknown_entities = _find_unknown_attribute_entities(hass, attrs)
+    if unknown_entities:
+        return [f"unknown entity/entities: {', '.join(sorted(unknown_entities))}"]
+    return []
+
+
+def _problems_message(problems: list[str]) -> str:
+    """Build the error message shown under a YAML editor for a list of problems.
+
+    The frontend shows a schema error that is not a translation key as it is,
+    so this is the readable text itself.
+
+    Args:
+        problems (list[str]): The problem descriptions, at least one.
+
+    Returns:
+        str: A one-line message listing every problem.
+
+    """
+    return f"Invalid configuration: {'; '.join(problems)}"
+
+
+class _CommandsEditor(ObjectSelector):  # pyright: ignore[reportMissingTypeArgument]
+    """The commands YAML editor, validating what it receives.
+
+    Validating in the data schema rather than in the step means an error is
+    reported against the field without the step being shown again, so the
+    frontend keeps the text the user typed in the editor instead of
+    re-rendering it from the suggested value. It still serializes as a plain
+    object selector, i.e. the YAML editor.
+
+    """
+
+    def __call__(self, data: Any) -> Any:
+        """Validate the commands sent by the YAML editor.
+
+        Args:
+            data (Any): The object the browser parsed from the editor's text.
+
+        Returns:
+            Any: The submitted object unchanged (the step compiles it itself), or an empty
+            mapping for an emptied editor.
+
+        Raises:
+            probatio.Invalid: If the value is not a mapping of valid commands naming known command keys, entities and actions.
+
+        """
+        if not data:
+            return {}
+
+        if not isinstance(data, dict):
+            raise probatio.Invalid(ERROR_INVALID_YAML)
+
+        try:
+            validated = CMD_SCHEMA(data)
+        except probatio.Invalid as err:
+            raise probatio.Invalid(ERROR_INVALID_ACTION) from err
+
+        if problems := _command_problems(async_get_hass(), validated):
+            raise probatio.Invalid(_problems_message(problems))
+
+        return cast("dict[str, Any]", data)
+
+
+class _AttributesEditor(ObjectSelector):  # pyright: ignore[reportMissingTypeArgument]
+    """The attribute overrides YAML editor, validating what it receives.
+
+    See _CommandsEditor for why the validation lives in the data schema.
+
+    """
+
+    def __call__(self, data: Any) -> Any:
+        """Validate the attribute overrides sent by the YAML editor.
+
+        Args:
+            data (Any): The object the browser parsed from the editor's text.
+
+        Returns:
+            Any: The submitted object unchanged, or an empty mapping for an emptied editor.
+
+        Raises:
+            probatio.Invalid: If the value is not a mapping of overrides naming known entities.
+
+        """
+        if not data:
+            return {}
+
+        if not isinstance(data, dict):
+            raise probatio.Invalid(ERROR_INVALID_YAML)
+
+        try:
+            validated = ATTRS_SCHEMA(data)
+        except probatio.Invalid as err:
+            raise probatio.Invalid(ERROR_INVALID_YAML) from err
+
+        if problems := _attribute_problems(async_get_hass(), validated):
+            raise probatio.Invalid(_problems_message(problems))
+
+        return cast("dict[str, Any]", data)
 
 
 class CustomUniversalMediaPlayerConfigFlow(ConfigFlow, domain=DOMAIN):  # pylint: disable=too-many-public-methods
@@ -1087,18 +1345,7 @@ class CustomUniversalMediaPlayerConfigFlow(ConfigFlow, domain=DOMAIN):  # pylint
                 except probatio.Invalid:
                     errors["base"] = "invalid_action"
                 else:
-                    unknown_keys = self._find_unknown_command_keys(validated)
-                    if unknown_keys:
-                        problems.append(f"unknown command(s): {', '.join(sorted(unknown_keys))}")
-
-                    unknown_entities = self._find_unknown_entities(validated)
-                    if unknown_entities:
-                        problems.append(f"unknown entity/entities: {', '.join(sorted(unknown_entities))}")
-
-                    unknown_actions = self._find_unknown_actions(validated)
-                    if unknown_actions:
-                        problems.append(f"unknown action(s): {', '.join(sorted(unknown_actions))}")
-
+                    problems = _command_problems(self.hass, validated)
                     if problems:
                         errors["base"] = "invalid_commands"
                     else:
@@ -1117,21 +1364,6 @@ class CustomUniversalMediaPlayerConfigFlow(ConfigFlow, domain=DOMAIN):  # pylint
             description_placeholders=description_placeholders,
         )
 
-    @staticmethod
-    def _find_unknown_command_keys(commands: dict[str, Any]) -> set[str]:
-        """Find command keys that don't match a known command.
-
-        Args:
-            commands (dict[str, Any]): The command key to command dict mapping.
-
-        Returns:
-            set[str]: The set of keys that are not one of the known commands (e.g. a
-            typo like "media_next_trackk"), which would otherwise silently
-            have no effect.
-
-        """
-        return set(commands) - set(KNOWN_COMMAND_KEYS)
-
     def _find_unknown_entities(self, commands: dict[str, Any]) -> set[str]:
         """Find target entity_ids referenced in commands that don't exist.
 
@@ -1143,22 +1375,7 @@ class CustomUniversalMediaPlayerConfigFlow(ConfigFlow, domain=DOMAIN):  # pylint
             matching state in Home Assistant.
 
         """
-        unknown: set[str] = set()
-
-        for command in commands.values():
-            entity_id: Any = _static_target(command).get("entity_id")
-            entity_ids: list[Any] = (
-                cast("list[Any]", entity_id) if isinstance(entity_id, list) else [entity_id] if entity_id else []
-            )
-
-            for candidate in entity_ids:
-                if isinstance(candidate, Template):
-                    # Which entity it points at is only known at call time.
-                    continue
-                if not candidate or self.hass.states.get(candidate) is None:
-                    unknown.add(candidate or "(empty)")
-
-        return unknown
+        return _find_unknown_command_entities(self.hass, commands)
 
     def _find_unknown_actions(self, commands: dict[str, Any]) -> set[str]:
         """Find actions referenced in commands that don't match a registered service.
@@ -1171,19 +1388,7 @@ class CustomUniversalMediaPlayerConfigFlow(ConfigFlow, domain=DOMAIN):  # pylint
             registered Home Assistant service.
 
         """
-        unknown: set[str] = set()
-
-        for command in commands.values():
-            action = command.get("action")
-            if not isinstance(action, str) or "." not in action:
-                # A templated action names its service only at call time.
-                continue
-
-            domain, _, service = action.partition(".")
-            if not self.hass.services.has_service(domain, service):
-                unknown.add(action)
-
-        return unknown
+        return _find_unknown_command_actions(self.hass, commands)
 
     def _commands_review_schema(self, user_input: dict[str, Any] | None = None) -> tuple[probatio.Schema, Any]:
         """Build the review step schema, a single YAML editor for all commands.
@@ -1206,7 +1411,7 @@ class CustomUniversalMediaPlayerConfigFlow(ConfigFlow, domain=DOMAIN):  # pylint
         """
         preview: Any = user_input.get(CONF_COMMANDS) if user_input is not None else self._data.get(CONF_COMMANDS)
 
-        schema = probatio.Schema({probatio.Optional(CONF_COMMANDS): ObjectSelector()})
+        schema = probatio.Schema({probatio.Optional(CONF_COMMANDS): _CommandsEditor()})
         return schema, preview or {}
 
     async def async_step_config_attributes_custom(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
@@ -1233,10 +1438,7 @@ class CustomUniversalMediaPlayerConfigFlow(ConfigFlow, domain=DOMAIN):  # pylint
                 except probatio.Invalid:
                     errors["base"] = "invalid_yaml"
                 else:
-                    unknown_entities = self._find_unknown_attribute_entities(parsed_attrs)
-                    if unknown_entities:
-                        problems.append(f"unknown entity/entities: {', '.join(sorted(unknown_entities))}")
-
+                    problems = _attribute_problems(self.hass, parsed_attrs)
                     if problems:
                         errors["base"] = "invalid_commands"
                     else:
@@ -1260,7 +1462,7 @@ class CustomUniversalMediaPlayerConfigFlow(ConfigFlow, domain=DOMAIN):  # pylint
 
         description_placeholders = {"problems": _format_problems(problems)}
 
-        schema = probatio.Schema({probatio.Optional(CONF_ATTRS): ObjectSelector()})
+        schema = probatio.Schema({probatio.Optional(CONF_ATTRS): _AttributesEditor()})
 
         return self.async_show_form(
             step_id="config_attributes_custom",
@@ -1268,43 +1470,6 @@ class CustomUniversalMediaPlayerConfigFlow(ConfigFlow, domain=DOMAIN):  # pylint
             errors=errors,
             description_placeholders=description_placeholders,
         )
-
-    @staticmethod
-    def _parse_attribute_value(value: str) -> tuple[list[str], str | None]:
-        """Split an attribute override value into its entity_ids and attribute name.
-
-        Args:
-            value (str): The raw value, e.g. "media_player.a-media_player.b|volume_level" or just "media_player.a" (state lookup, no attribute).
-
-        Returns:
-            tuple[list[str], str | None]: A tuple of the list of referenced entity_ids and the optional
-            attribute name.
-
-        """
-        entity_part, _, attr_part = value.partition("|")
-        entity_ids = [entity_id.strip() for entity_id in entity_part.split("-") if entity_id.strip()]
-        return entity_ids, attr_part.strip() or None
-
-    def _find_unknown_attribute_entities(self, attrs: dict[str, Any]) -> set[str]:
-        """Find entity_ids referenced in attribute overrides that don't exist.
-
-        Args:
-            attrs (dict[str, Any]): The attribute name to "entity_id|attribute" mapping.
-
-        Returns:
-            set[str]: The set of entity_ids that have no matching state in Home
-            Assistant.
-
-        """
-        unknown: set[str] = set()
-
-        for value in attrs.values():
-            entity_ids, _attr_name = self._parse_attribute_value(value)
-            for entity_id in entity_ids:
-                if self.hass.states.get(entity_id) is None:
-                    unknown.add(entity_id)
-
-        return unknown
 
     def _find_unknown_attribute_names(self, attrs: dict[str, Any]) -> set[str]:
         """Find attribute names not currently present on their referenced entity.
@@ -1324,7 +1489,7 @@ class CustomUniversalMediaPlayerConfigFlow(ConfigFlow, domain=DOMAIN):  # pylint
         missing: set[str] = set()
 
         for value in attrs.values():
-            entity_ids, attr_name = self._parse_attribute_value(value)
+            entity_ids, attr_name = _parse_attribute_value(value)
             if attr_name is None:
                 continue
 
