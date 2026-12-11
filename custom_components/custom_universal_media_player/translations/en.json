@@ -124,7 +124,7 @@
       },
       "config_attributes_custom": {
         "title": "Configure attributes - Custom (YAML)",
-        "description": "**By default, the state and attributes come from the active child. Use attributes to pull a specific attribute from a different entity instead.**\n\nEnter attribute overrides as YAML. Format: attribute_name: \"entity_id|attribute\"{problems}",
+        "description": "**By default, the state and attributes come from the active child. Use attributes to pull a specific attribute from a different entity instead.**\n\nEnter attribute overrides as YAML. Format: attribute_name: \"entity_id|attribute\". If the editor flags a syntax error, fix it before submitting: only the last valid YAML is sent.{problems}",
         "data": {
           "attributes": "Attributes (YAML)"
         },
@@ -134,7 +134,7 @@
       },
       "config_commands_custom": {
         "title": "Configure commands - Custom (YAML)",
-        "description": "**By default, every command is sent to the active child. Use commands to send a specific command to a different entity or action instead.**\n\nThis is the YAML for all commands. You can edit it directly, for example to add extra data or change the action/target.{problems}",
+        "description": "**By default, every command is sent to the active child. Use commands to send a specific command to a different entity or action instead.**\n\nThis is the YAML for all commands. You can edit it directly, for example to add extra data or change the action/target. If the editor flags a syntax error, fix it before submitting: only the last valid YAML is sent.{problems}",
         "data": {
           "commands": "Commands (YAML)"
         },
