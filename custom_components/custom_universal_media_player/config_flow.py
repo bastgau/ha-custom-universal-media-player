@@ -47,13 +47,16 @@ from homeassistant.const import (
     SERVICE_VOLUME_SET,
     SERVICE_VOLUME_UP,
 )
+from homeassistant.core import HomeAssistant, async_get_hass
 from homeassistant.data_entry_flow import SectionConfig, section
 from homeassistant.exceptions import TemplateError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.issue_registry import IssueSeverity, async_create_issue
 from homeassistant.helpers.selector import (
+    BooleanSelector,  # pyright: ignore[reportUnknownVariableType]
     EntitySelector,  # pyright: ignore[reportUnknownVariableType]
     EntitySelectorConfig,
+    ObjectSelector,  # pyright: ignore[reportUnknownVariableType]
     SelectSelector,  # pyright: ignore[reportUnknownVariableType]
     SelectSelectorConfig,
     SelectSelectorMode,
@@ -72,7 +75,12 @@ from .const import (
     CONF_CHILDREN,
     CONF_COMMANDS,
     CONF_DEVICE_CLASS_NONE,
+    CONF_EXPORT,
+    CONF_HIDDEN_FEATURES,
+    CONF_IGNORE_SEASON_EPISODE_UNKNOWN,
+    CONF_REFRESH_ACTIVE_CHILD,
     DOMAIN,
+    HIDDEN_FEATURE_OPTIONS,
 )
 from .media_player import ATTRS_SCHEMA, CMD_SCHEMA
 
@@ -143,6 +151,10 @@ DEVICE_CLASS_OPTIONS: tuple[str, ...] = tuple(
     ),
 )
 
+# Translation keys under config.error, raised by the YAML editors' schemas.
+ERROR_INVALID_YAML = "invalid_yaml"
+ERROR_INVALID_ACTION = "invalid_action"
+
 ACTION_OPTIONS: tuple[str, ...] = tuple(sorted(f"{MEDIA_PLAYER_DOMAIN}.{key}" for key in KNOWN_COMMAND_KEYS))
 
 
@@ -186,19 +198,12 @@ def _category_section(category: str) -> str:
     return f"category_{category}"
 
 
-class _BlockStringDumper(yaml.SafeDumper):
-    """A SafeDumper that writes a multi-line string as a "|" block scalar.
-
-    Left to itself, PyYAML renders a string holding newlines as a
-    double-quoted scalar, with escaped newlines and line continuations. A
-    templated command survives the round-trip that way, but comes back
-    unreadable - and these screens exist to be edited by hand.
-
-    """
-
-
 def _represent_str(dumper: yaml.SafeDumper, data: str) -> yaml.ScalarNode:
     """Represent a string, using a block scalar when it spans several lines.
+
+    Left to itself, PyYAML renders a string holding newlines as a
+    double-quoted scalar, with escaped newlines and line continuations: valid,
+    but unreadable in an export meant to be pasted and edited by hand.
 
     Args:
         dumper (yaml.SafeDumper): The dumper doing the serialization.
@@ -211,26 +216,67 @@ def _represent_str(dumper: yaml.SafeDumper, data: str) -> yaml.ScalarNode:
     return dumper.represent_scalar("tag:yaml.org,2002:str", data, style="|" if "\n" in data else None)  # pyright: ignore[reportUnknownMemberType]
 
 
-_BlockStringDumper.add_representer(str, _represent_str)
+class _IndentedBlockStringDumper(yaml.SafeDumper):
+    """A SafeDumper, writing multi-line strings as block scalars, that indents the items of a list under their key.
 
-
-def _to_yaml(value: dict[str, Any]) -> str:
-    """Serialize a command or attribute mapping for the raw YAML screens.
-
-    The json round-trip drops anything that is not plain JSON data (an
-    OrderedDict, a tuple) so the dump stays free of Python-specific tags.
-
-    Args:
-        value (dict[str, Any]): The mapping to serialize.
-
-    Returns:
-        str: The YAML text, or an empty string when there is nothing to show.
+    PyYAML writes a list at the same indentation as the key owning it, which
+    is valid but not how a configuration.yaml is usually laid out. This one
+    follows the README's layout, so the export can be pasted as it is.
 
     """
-    if not value:
-        return ""
 
-    return yaml.dump(json.loads(json.dumps(value)), Dumper=_BlockStringDumper, sort_keys=False, allow_unicode=True)
+    def increase_indent(self, flow: bool = False, indentless: bool = False) -> None:
+        """Indent the items of a block sequence instead of leaving them flush with their key.
+
+        Args:
+            flow (bool): Whether the collection is in flow style.
+            indentless (bool): Ignored: a sequence is never written indentless.
+
+        """
+        super().increase_indent(flow, indentless=False)
+
+
+_IndentedBlockStringDumper.add_representer(str, _represent_str)
+
+
+def _to_platform_yaml(data: dict[str, Any]) -> str:
+    """Build the YAML platform block equivalent to a config entry's data.
+
+    Options left at their default (empty, unset or disabled) are left out, as
+    they would be in a hand-written configuration. The result is what the
+    legacy "media_player: - platform: ..." setup accepts, and what the import
+    step reads back into an entry.
+
+    Args:
+        data (dict[str, Any]): The configuration collected so far (the config entry's data).
+
+    Returns:
+        str: The YAML text of the whole platform block.
+
+    """
+    platform: dict[str, Any] = {
+        "platform": DOMAIN,
+        CONF_NAME: data.get(CONF_NAME),
+        CONF_UNIQUE_ID: data.get(CONF_UNIQUE_ID),
+        CONF_DEVICE_CLASS: data.get(CONF_DEVICE_CLASS),
+        CONF_CHILDREN: data.get(CONF_CHILDREN),
+        CONF_COMMANDS: data.get(CONF_COMMANDS),
+        CONF_ATTRS: data.get(CONF_ATTRS),
+        CONF_BROWSE_MEDIA_ENTITY: data.get(CONF_BROWSE_MEDIA_ENTITY),
+        CONF_ACTIVE_CHILD_TEMPLATE: data.get(CONF_ACTIVE_CHILD_TEMPLATE),
+        CONF_STATE_TEMPLATE: data.get(CONF_STATE_TEMPLATE),
+        CONF_HIDDEN_FEATURES: data.get(CONF_HIDDEN_FEATURES),
+        CONF_IGNORE_SEASON_EPISODE_UNKNOWN: data.get(CONF_IGNORE_SEASON_EPISODE_UNKNOWN),
+        CONF_REFRESH_ACTIVE_CHILD: data.get(CONF_REFRESH_ACTIVE_CHILD),
+    }
+    kept = {key: value for key, value in platform.items() if value}
+
+    return yaml.dump(
+        json.loads(json.dumps({MEDIA_PLAYER_DOMAIN: [kept]})),
+        Dumper=_IndentedBlockStringDumper,
+        sort_keys=False,
+        allow_unicode=True,
+    )
 
 
 def _static_target(command: dict[str, Any]) -> dict[str, Any]:
@@ -352,7 +398,260 @@ def _is_simple_command(command: dict[str, Any] | None) -> bool:
     return _extract_entity_id(command) is not None
 
 
-class CustomUniversalMediaPlayerConfigFlow(ConfigFlow, domain=DOMAIN):
+def _find_unknown_command_keys(commands: dict[str, Any]) -> set[str]:
+    """Find command keys that don't match a known command.
+
+    Args:
+        commands (dict[str, Any]): The command key to command dict mapping.
+
+    Returns:
+        set[str]: The set of keys that are not one of the known commands (e.g. a
+        typo like "media_next_trackk"), which would otherwise silently
+        have no effect.
+
+    """
+    return set(commands) - set(KNOWN_COMMAND_KEYS)
+
+
+def _find_unknown_command_entities(hass: HomeAssistant, commands: dict[str, Any]) -> set[str]:
+    """Find target entity_ids referenced in commands that don't exist.
+
+    Args:
+        hass (HomeAssistant): The Home Assistant instance to look the entities up in.
+        commands (dict[str, Any]): The command key to command dict mapping.
+
+    Returns:
+        set[str]: The set of entity_ids referenced in a target that have no
+        matching state in Home Assistant.
+
+    """
+    unknown: set[str] = set()
+
+    for command in commands.values():
+        entity_id: Any = _static_target(command).get("entity_id")
+        entity_ids: list[Any] = (
+            cast("list[Any]", entity_id) if isinstance(entity_id, list) else [entity_id] if entity_id else []
+        )
+
+        for candidate in entity_ids:
+            if isinstance(candidate, Template):
+                # Which entity it points at is only known at call time.
+                continue
+            if not candidate or hass.states.get(candidate) is None:
+                unknown.add(candidate or "(empty)")
+
+    return unknown
+
+
+def _find_unknown_command_actions(hass: HomeAssistant, commands: dict[str, Any]) -> set[str]:
+    """Find actions referenced in commands that don't match a registered service.
+
+    Args:
+        hass (HomeAssistant): The Home Assistant instance to look the services up in.
+        commands (dict[str, Any]): The command key to command dict mapping.
+
+    Returns:
+        set[str]: The set of "domain.service" actions that have no matching
+        registered Home Assistant service.
+
+    """
+    unknown: set[str] = set()
+
+    for command in commands.values():
+        action = command.get("action")
+        if not isinstance(action, str) or "." not in action:
+            # A templated action names its service only at call time.
+            continue
+
+        domain, _, service = action.partition(".")
+        if not hass.services.has_service(domain, service):
+            unknown.add(action)
+
+    return unknown
+
+
+def _command_problems(hass: HomeAssistant, commands: dict[str, Any]) -> list[str]:
+    """List what is wrong with commands that already passed CMD_SCHEMA.
+
+    Args:
+        hass (HomeAssistant): The Home Assistant instance to check entities and actions against.
+        commands (dict[str, Any]): The validated command key to command dict mapping.
+
+    Returns:
+        list[str]: One readable line per kind of problem (unknown command keys,
+        entities, actions), empty when the commands are valid.
+
+    """
+    problems: list[str] = []
+
+    unknown_keys = _find_unknown_command_keys(commands)
+    if unknown_keys:
+        problems.append(f"unknown command(s): {', '.join(sorted(unknown_keys))}")
+
+    unknown_entities = _find_unknown_command_entities(hass, commands)
+    if unknown_entities:
+        problems.append(f"unknown entity/entities: {', '.join(sorted(unknown_entities))}")
+
+    unknown_actions = _find_unknown_command_actions(hass, commands)
+    if unknown_actions:
+        problems.append(f"unknown action(s): {', '.join(sorted(unknown_actions))}")
+
+    return problems
+
+
+def _parse_attribute_value(value: str) -> tuple[list[str], str | None]:
+    """Split an attribute override value into its entity_ids and attribute name.
+
+    Args:
+        value (str): The raw value, e.g. "media_player.a-media_player.b|volume_level" or just "media_player.a" (state lookup, no attribute).
+
+    Returns:
+        tuple[list[str], str | None]: A tuple of the list of referenced entity_ids and the optional
+        attribute name.
+
+    """
+    entity_part, _, attr_part = value.partition("|")
+    entity_ids = [entity_id.strip() for entity_id in entity_part.split("-") if entity_id.strip()]
+    return entity_ids, attr_part.strip() or None
+
+
+def _find_unknown_attribute_entities(hass: HomeAssistant, attrs: dict[str, Any]) -> set[str]:
+    """Find entity_ids referenced in attribute overrides that don't exist.
+
+    Args:
+        hass (HomeAssistant): The Home Assistant instance to look the entities up in.
+        attrs (dict[str, Any]): The attribute name to "entity_id|attribute" mapping.
+
+    Returns:
+        set[str]: The set of entity_ids that have no matching state in Home
+        Assistant.
+
+    """
+    unknown: set[str] = set()
+
+    for value in attrs.values():
+        entity_ids, _attr_name = _parse_attribute_value(value)
+        for entity_id in entity_ids:
+            if hass.states.get(entity_id) is None:
+                unknown.add(entity_id)
+
+    return unknown
+
+
+def _attribute_problems(hass: HomeAssistant, attrs: dict[str, Any]) -> list[str]:
+    """List what is wrong with attribute overrides that already passed ATTRS_SCHEMA.
+
+    Args:
+        hass (HomeAssistant): The Home Assistant instance to check entities against.
+        attrs (dict[str, Any]): The validated attribute name to "entity_id|attribute" mapping.
+
+    Returns:
+        list[str]: One readable line per kind of problem (unknown entities),
+        empty when the overrides are valid.
+
+    """
+    unknown_entities = _find_unknown_attribute_entities(hass, attrs)
+    if unknown_entities:
+        return [f"unknown entity/entities: {', '.join(sorted(unknown_entities))}"]
+    return []
+
+
+def _problems_message(problems: list[str]) -> str:
+    """Build the error message shown under a YAML editor for a list of problems.
+
+    The frontend shows a schema error that is not a translation key as it is,
+    so this is the readable text itself.
+
+    Args:
+        problems (list[str]): The problem descriptions, at least one.
+
+    Returns:
+        str: A one-line message listing every problem.
+
+    """
+    return f"Invalid configuration: {'; '.join(problems)}"
+
+
+class _CommandsEditor(ObjectSelector):  # pyright: ignore[reportMissingTypeArgument]
+    """The commands YAML editor, validating what it receives.
+
+    Validating in the data schema rather than in the step means an error is
+    reported against the field without the step being shown again, so the
+    frontend keeps the text the user typed in the editor instead of
+    re-rendering it from the suggested value. It still serializes as a plain
+    object selector, i.e. the YAML editor.
+
+    """
+
+    def __call__(self, data: Any) -> Any:
+        """Validate the commands sent by the YAML editor.
+
+        Args:
+            data (Any): The object the browser parsed from the editor's text.
+
+        Returns:
+            Any: The submitted object unchanged (the step compiles it itself), or an empty
+            mapping for an emptied editor.
+
+        Raises:
+            probatio.Invalid: If the value is not a mapping of valid commands naming known command keys, entities and actions.
+
+        """
+        if not data:
+            return {}
+
+        if not isinstance(data, dict):
+            raise probatio.Invalid(ERROR_INVALID_YAML)
+
+        try:
+            validated = CMD_SCHEMA(data)
+        except probatio.Invalid as err:
+            raise probatio.Invalid(ERROR_INVALID_ACTION) from err
+
+        if problems := _command_problems(async_get_hass(), validated):
+            raise probatio.Invalid(_problems_message(problems))
+
+        return cast("dict[str, Any]", data)
+
+
+class _AttributesEditor(ObjectSelector):  # pyright: ignore[reportMissingTypeArgument]
+    """The attribute overrides YAML editor, validating what it receives.
+
+    See _CommandsEditor for why the validation lives in the data schema.
+
+    """
+
+    def __call__(self, data: Any) -> Any:
+        """Validate the attribute overrides sent by the YAML editor.
+
+        Args:
+            data (Any): The object the browser parsed from the editor's text.
+
+        Returns:
+            Any: The submitted object unchanged, or an empty mapping for an emptied editor.
+
+        Raises:
+            probatio.Invalid: If the value is not a mapping of overrides naming known entities.
+
+        """
+        if not data:
+            return {}
+
+        if not isinstance(data, dict):
+            raise probatio.Invalid(ERROR_INVALID_YAML)
+
+        try:
+            validated = ATTRS_SCHEMA(data)
+        except probatio.Invalid as err:
+            raise probatio.Invalid(ERROR_INVALID_YAML) from err
+
+        if problems := _attribute_problems(async_get_hass(), validated):
+            raise probatio.Invalid(_problems_message(problems))
+
+        return cast("dict[str, Any]", data)
+
+
+class CustomUniversalMediaPlayerConfigFlow(ConfigFlow, domain=DOMAIN):  # pylint: disable=too-many-public-methods
     """Handle a config flow for the custom universal media player.
 
     Attributes:
@@ -469,7 +768,8 @@ class CustomUniversalMediaPlayerConfigFlow(ConfigFlow, domain=DOMAIN):
             _user_input (dict[str, Any] | None): Unused; menu selection is handled via dedicated steps.
 
         Returns:
-            ConfigFlowResult: A menu flow result with "guided", "custom" and "attributes" options.
+            ConfigFlowResult: A menu flow result with the children, device class, commands,
+            attributes, advanced, export and finalize options.
 
         """
         guided_label = "Configure commands - Guided"
@@ -485,6 +785,7 @@ class CustomUniversalMediaPlayerConfigFlow(ConfigFlow, domain=DOMAIN):
                 "config_custom": "Configure commands - Custom (YAML)",
                 "config_attributes": "Configure attributes - Custom (YAML)",
                 "config_advanced": "Advanced configuration",
+                "config_export": "Export full configuration (YAML)",
                 "config_save": "Finalize configuration",
             },
         )
@@ -658,6 +959,11 @@ class CustomUniversalMediaPlayerConfigFlow(ConfigFlow, domain=DOMAIN):
                 self._data[CONF_BROWSE_MEDIA_ENTITY] = user_input.get(CONF_BROWSE_MEDIA_ENTITY) or None
                 self._data[CONF_ACTIVE_CHILD_TEMPLATE] = active_child_template
                 self._data[CONF_STATE_TEMPLATE] = state_template
+                self._data[CONF_HIDDEN_FEATURES] = list(user_input.get(CONF_HIDDEN_FEATURES) or [])
+                self._data[CONF_IGNORE_SEASON_EPISODE_UNKNOWN] = bool(
+                    user_input.get(CONF_IGNORE_SEASON_EPISODE_UNKNOWN, False),
+                )
+                self._data[CONF_REFRESH_ACTIVE_CHILD] = bool(user_input.get(CONF_REFRESH_ACTIVE_CHILD, False))
                 return await self.async_step_config_menu()
 
         schema = probatio.Schema(
@@ -670,6 +976,16 @@ class CustomUniversalMediaPlayerConfigFlow(ConfigFlow, domain=DOMAIN):
                 ),
                 probatio.Optional(CONF_ACTIVE_CHILD_TEMPLATE): TemplateSelector(),
                 probatio.Optional(CONF_STATE_TEMPLATE): TemplateSelector(),
+                probatio.Optional(CONF_HIDDEN_FEATURES, default=[]): SelectSelector(
+                    SelectSelectorConfig(
+                        options=list(HIDDEN_FEATURE_OPTIONS),
+                        multiple=True,
+                        translation_key="hidden_features",
+                        mode=SelectSelectorMode.DROPDOWN,
+                    ),
+                ),
+                probatio.Optional(CONF_IGNORE_SEASON_EPISODE_UNKNOWN, default=False): BooleanSelector(),
+                probatio.Optional(CONF_REFRESH_ACTIVE_CHILD, default=False): BooleanSelector(),
             },
         )
         suggested_values = (
@@ -679,6 +995,9 @@ class CustomUniversalMediaPlayerConfigFlow(ConfigFlow, domain=DOMAIN):
                 CONF_BROWSE_MEDIA_ENTITY: self._data.get(CONF_BROWSE_MEDIA_ENTITY),
                 CONF_ACTIVE_CHILD_TEMPLATE: self._data.get(CONF_ACTIVE_CHILD_TEMPLATE),
                 CONF_STATE_TEMPLATE: self._data.get(CONF_STATE_TEMPLATE),
+                CONF_HIDDEN_FEATURES: self._data.get(CONF_HIDDEN_FEATURES, []),
+                CONF_IGNORE_SEASON_EPISODE_UNKNOWN: self._data.get(CONF_IGNORE_SEASON_EPISODE_UNKNOWN, False),
+                CONF_REFRESH_ACTIVE_CHILD: self._data.get(CONF_REFRESH_ACTIVE_CHILD, False),
             }
         )
 
@@ -806,6 +1125,30 @@ class CustomUniversalMediaPlayerConfigFlow(ConfigFlow, domain=DOMAIN):
 
         """
         return await self.async_step_config_attributes_custom()
+
+    async def async_step_config_export(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """Show the whole configuration as the equivalent YAML, to copy from.
+
+        The text reflects what has been entered so far, saved or not, so it can
+        be checked before finalizing. Nothing is read back from the form:
+        submitting it only returns to the menu.
+
+        Args:
+            user_input (dict[str, Any] | None): The submitted form data, or None on first display.
+
+        Returns:
+            ConfigFlowResult: The export form, then the config menu's flow result.
+
+        """
+        if user_input is not None:
+            return await self.async_step_config_menu()
+
+        schema = probatio.Schema({probatio.Optional(CONF_EXPORT): TextSelector(TextSelectorConfig(multiline=True))})
+
+        return self.async_show_form(
+            step_id="config_export",
+            data_schema=self.add_suggested_values_to_schema(schema, {CONF_EXPORT: _to_platform_yaml(self._data)}),
+        )
 
     async def async_step_config_save(self, _user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """Save the entry directly from the menu, keeping attributes as-is.
@@ -986,15 +1329,15 @@ class CustomUniversalMediaPlayerConfigFlow(ConfigFlow, domain=DOMAIN):
         problems: list[str] = []
 
         if user_input is not None:
-            raw_yaml = user_input.get(CONF_COMMANDS, "")
+            # The YAML editor parses the text in the browser and sends the
+            # resulting object, never text that does not parse.
+            parsed = user_input.get(CONF_COMMANDS)
 
-            if not raw_yaml:
+            if not parsed:
                 self._data[CONF_COMMANDS] = {}
                 return await self.async_step_config_menu()
 
-            try:
-                parsed = yaml.safe_load(raw_yaml)
-            except yaml.YAMLError:
+            if not isinstance(parsed, dict):
                 errors["base"] = "invalid_yaml"
             else:
                 try:
@@ -1002,18 +1345,7 @@ class CustomUniversalMediaPlayerConfigFlow(ConfigFlow, domain=DOMAIN):
                 except probatio.Invalid:
                     errors["base"] = "invalid_action"
                 else:
-                    unknown_keys = self._find_unknown_command_keys(validated)
-                    if unknown_keys:
-                        problems.append(f"unknown command(s): {', '.join(sorted(unknown_keys))}")
-
-                    unknown_entities = self._find_unknown_entities(validated)
-                    if unknown_entities:
-                        problems.append(f"unknown entity/entities: {', '.join(sorted(unknown_entities))}")
-
-                    unknown_actions = self._find_unknown_actions(validated)
-                    if unknown_actions:
-                        problems.append(f"unknown action(s): {', '.join(sorted(unknown_actions))}")
-
+                    problems = _command_problems(self.hass, validated)
                     if problems:
                         errors["base"] = "invalid_commands"
                     else:
@@ -1023,29 +1355,14 @@ class CustomUniversalMediaPlayerConfigFlow(ConfigFlow, domain=DOMAIN):
                 return await self.async_step_config_menu()
 
         description_placeholders = {"problems": _format_problems(problems)}
-        schema, preview_yaml = self._commands_review_schema(user_input if errors else None)
+        schema, preview = self._commands_review_schema(user_input if errors else None)
 
         return self.async_show_form(
             step_id="config_commands_custom",
-            data_schema=self.add_suggested_values_to_schema(schema, {CONF_COMMANDS: preview_yaml}),
+            data_schema=self.add_suggested_values_to_schema(schema, {CONF_COMMANDS: preview}),
             errors=errors,
             description_placeholders=description_placeholders,
         )
-
-    @staticmethod
-    def _find_unknown_command_keys(commands: dict[str, Any]) -> set[str]:
-        """Find command keys that don't match a known command.
-
-        Args:
-            commands (dict[str, Any]): The command key to command dict mapping.
-
-        Returns:
-            set[str]: The set of keys that are not one of the known commands (e.g. a
-            typo like "media_next_trackk"), which would otherwise silently
-            have no effect.
-
-        """
-        return set(commands) - set(KNOWN_COMMAND_KEYS)
 
     def _find_unknown_entities(self, commands: dict[str, Any]) -> set[str]:
         """Find target entity_ids referenced in commands that don't exist.
@@ -1058,22 +1375,7 @@ class CustomUniversalMediaPlayerConfigFlow(ConfigFlow, domain=DOMAIN):
             matching state in Home Assistant.
 
         """
-        unknown: set[str] = set()
-
-        for command in commands.values():
-            entity_id: Any = _static_target(command).get("entity_id")
-            entity_ids: list[Any] = (
-                cast("list[Any]", entity_id) if isinstance(entity_id, list) else [entity_id] if entity_id else []
-            )
-
-            for candidate in entity_ids:
-                if isinstance(candidate, Template):
-                    # Which entity it points at is only known at call time.
-                    continue
-                if not candidate or self.hass.states.get(candidate) is None:
-                    unknown.add(candidate or "(empty)")
-
-        return unknown
+        return _find_unknown_command_entities(self.hass, commands)
 
     def _find_unknown_actions(self, commands: dict[str, Any]) -> set[str]:
         """Find actions referenced in commands that don't match a registered service.
@@ -1086,43 +1388,31 @@ class CustomUniversalMediaPlayerConfigFlow(ConfigFlow, domain=DOMAIN):
             registered Home Assistant service.
 
         """
-        unknown: set[str] = set()
+        return _find_unknown_command_actions(self.hass, commands)
 
-        for command in commands.values():
-            action = command.get("action")
-            if not isinstance(action, str) or "." not in action:
-                # A templated action names its service only at call time.
-                continue
+    def _commands_review_schema(self, user_input: dict[str, Any] | None = None) -> tuple[probatio.Schema, Any]:
+        """Build the review step schema, a single YAML editor for all commands.
 
-            domain, _, service = action.partition(".")
-            if not self.hass.services.has_service(domain, service):
-                unknown.add(action)
-
-        return unknown
-
-    def _commands_review_schema(self, user_input: dict[str, Any] | None = None) -> tuple[probatio.Schema, str]:
-        """Build the review step schema, a single YAML textarea for all commands.
+        An ObjectSelector with no fields is rendered as Home Assistant's YAML
+        editor, which highlights YAML and Jinja, flags syntax errors and
+        completes entity ids; it hands the parsed object to the flow.
 
         The field has no schema default: it's pre-filled via a suggested_value
-        instead, so clearing the textarea and submitting it empty is respected
+        instead, so clearing the editor and submitting it empty is respected
         instead of the frontend silently reverting to the previous value.
 
         Args:
             user_input (dict[str, Any] | None): The previously submitted (invalid) form data, if any, so the form can be redisplayed with what the user typed instead of reverting to the previously saved commands.
 
         Returns:
-            tuple[probatio.Schema, str]: A tuple of the probatio schema for the review form, and the
+            tuple[probatio.Schema, Any]: A tuple of the probatio schema for the review form, and the
             suggested value to overlay on it.
 
         """
-        if user_input is not None:
-            preview_yaml = user_input.get(CONF_COMMANDS, "")
-        else:
-            existing_commands: dict[str, Any] = self._data.get(CONF_COMMANDS, {})
-            preview_yaml = _to_yaml(existing_commands)
+        preview: Any = user_input.get(CONF_COMMANDS) if user_input is not None else self._data.get(CONF_COMMANDS)
 
-        schema = probatio.Schema({probatio.Optional(CONF_COMMANDS): TextSelector(TextSelectorConfig(multiline=True))})
-        return schema, preview_yaml
+        schema = probatio.Schema({probatio.Optional(CONF_COMMANDS): _CommandsEditor()})
+        return schema, preview or {}
 
     async def async_step_config_attributes_custom(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """Handle the raw YAML attribute overrides step.
@@ -1138,19 +1428,17 @@ class CustomUniversalMediaPlayerConfigFlow(ConfigFlow, domain=DOMAIN):
         problems: list[str] = []
 
         if user_input is not None:
-            raw = user_input.get(CONF_ATTRS, "")
+            # Parsed in the browser by the YAML editor, as for the commands.
+            raw = user_input.get(CONF_ATTRS)
             parsed_attrs: dict[str, Any] = {}
 
             if raw:
                 try:
-                    parsed_attrs = ATTRS_SCHEMA(yaml.safe_load(raw))
-                except (yaml.YAMLError, probatio.Invalid):
+                    parsed_attrs = ATTRS_SCHEMA(raw)
+                except probatio.Invalid:
                     errors["base"] = "invalid_yaml"
                 else:
-                    unknown_entities = self._find_unknown_attribute_entities(parsed_attrs)
-                    if unknown_entities:
-                        problems.append(f"unknown entity/entities: {', '.join(sorted(unknown_entities))}")
-
+                    problems = _attribute_problems(self.hass, parsed_attrs)
                     if problems:
                         errors["base"] = "invalid_commands"
                     else:
@@ -1170,59 +1458,18 @@ class CustomUniversalMediaPlayerConfigFlow(ConfigFlow, domain=DOMAIN):
                 self._data[CONF_ATTRS] = parsed_attrs
                 return await self.async_step_config_menu()
 
-        if errors:
-            preview_yaml = user_input.get(CONF_ATTRS, "") if user_input else ""
-        else:
-            existing_attrs: dict[str, Any] = self._data.get(CONF_ATTRS, {})
-            preview_yaml = _to_yaml(existing_attrs)
+        preview: Any = (user_input.get(CONF_ATTRS) if user_input else None) if errors else self._data.get(CONF_ATTRS)
 
         description_placeholders = {"problems": _format_problems(problems)}
 
-        schema = probatio.Schema({probatio.Optional(CONF_ATTRS): TextSelector(TextSelectorConfig(multiline=True))})
+        schema = probatio.Schema({probatio.Optional(CONF_ATTRS): _AttributesEditor()})
 
         return self.async_show_form(
             step_id="config_attributes_custom",
-            data_schema=self.add_suggested_values_to_schema(schema, {CONF_ATTRS: preview_yaml}),
+            data_schema=self.add_suggested_values_to_schema(schema, {CONF_ATTRS: preview or {}}),
             errors=errors,
             description_placeholders=description_placeholders,
         )
-
-    @staticmethod
-    def _parse_attribute_value(value: str) -> tuple[list[str], str | None]:
-        """Split an attribute override value into its entity_ids and attribute name.
-
-        Args:
-            value (str): The raw value, e.g. "media_player.a-media_player.b|volume_level" or just "media_player.a" (state lookup, no attribute).
-
-        Returns:
-            tuple[list[str], str | None]: A tuple of the list of referenced entity_ids and the optional
-            attribute name.
-
-        """
-        entity_part, _, attr_part = value.partition("|")
-        entity_ids = [entity_id.strip() for entity_id in entity_part.split("-") if entity_id.strip()]
-        return entity_ids, attr_part.strip() or None
-
-    def _find_unknown_attribute_entities(self, attrs: dict[str, Any]) -> set[str]:
-        """Find entity_ids referenced in attribute overrides that don't exist.
-
-        Args:
-            attrs (dict[str, Any]): The attribute name to "entity_id|attribute" mapping.
-
-        Returns:
-            set[str]: The set of entity_ids that have no matching state in Home
-            Assistant.
-
-        """
-        unknown: set[str] = set()
-
-        for value in attrs.values():
-            entity_ids, _attr_name = self._parse_attribute_value(value)
-            for entity_id in entity_ids:
-                if self.hass.states.get(entity_id) is None:
-                    unknown.add(entity_id)
-
-        return unknown
 
     def _find_unknown_attribute_names(self, attrs: dict[str, Any]) -> set[str]:
         """Find attribute names not currently present on their referenced entity.
@@ -1242,7 +1489,7 @@ class CustomUniversalMediaPlayerConfigFlow(ConfigFlow, domain=DOMAIN):
         missing: set[str] = set()
 
         for value in attrs.values():
-            entity_ids, attr_name = self._parse_attribute_value(value)
+            entity_ids, attr_name = _parse_attribute_value(value)
             if attr_name is None:
                 continue
 
@@ -1310,6 +1557,9 @@ class CustomUniversalMediaPlayerConfigFlow(ConfigFlow, domain=DOMAIN):
             CONF_DEVICE_CLASS: import_data.get(CONF_DEVICE_CLASS),
             CONF_ACTIVE_CHILD_TEMPLATE: active_child_template.template if active_child_template else None,
             CONF_STATE_TEMPLATE: state_template.template if state_template else None,
+            CONF_HIDDEN_FEATURES: import_data.get(CONF_HIDDEN_FEATURES, []),
+            CONF_IGNORE_SEASON_EPISODE_UNKNOWN: import_data.get(CONF_IGNORE_SEASON_EPISODE_UNKNOWN, False),
+            CONF_REFRESH_ACTIVE_CHILD: import_data.get(CONF_REFRESH_ACTIVE_CHILD, False),
         }
 
         async_create_issue(

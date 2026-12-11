@@ -95,6 +95,7 @@ from homeassistant.helpers.event import (
     TrackTemplateResult,
     async_track_state_change_event,
     async_track_template_result,
+    async_track_time_interval,
 )
 from homeassistant.helpers.service import async_call_from_config
 
@@ -106,8 +107,16 @@ from .const import (
     CONF_BROWSE_MEDIA_ENTITY,
     CONF_CHILDREN,
     CONF_COMMANDS,
+    CONF_HIDDEN_FEATURES,
+    CONF_IGNORE_SEASON_EPISODE_UNKNOWN,
+    CONF_REFRESH_ACTIVE_CHILD,
     DOMAIN,
+    HIDDEN_FEATURE_OPTIONS,
+    REFRESH_ACTIVE_CHILD_INTERVAL,
 )
+
+# Value some sources (e.g. Kodi) send when a season or an episode does not exist
+UNKNOWN_SEASON_EPISODE_VALUES: tuple[int | str, ...] = (-1, "-1")
 
 if TYPE_CHECKING:
     from datetime import datetime
@@ -176,6 +185,12 @@ PLATFORM_SCHEMA = MEDIA_PLAYER_PLATFORM_SCHEMA.extend(  # pyright: ignore[report
         probatio.Optional(CONF_DEVICE_CLASS): DEVICE_CLASSES_SCHEMA,
         probatio.Optional(CONF_ACTIVE_CHILD_TEMPLATE): cv.template,
         probatio.Optional(CONF_STATE_TEMPLATE): cv.template,
+        probatio.Optional(CONF_HIDDEN_FEATURES, default=[]): probatio.All(
+            cv.ensure_list,
+            [probatio.All(cv.string, probatio.Lower, probatio.In(HIDDEN_FEATURE_OPTIONS))],
+        ),
+        probatio.Optional(CONF_IGNORE_SEASON_EPISODE_UNKNOWN, default=False): cv.boolean,
+        probatio.Optional(CONF_REFRESH_ACTIVE_CHILD, default=False): cv.boolean,
     },
     extra=probatio.REMOVE_EXTRA,
 )
@@ -266,6 +281,9 @@ class CustomUniversalMediaPlayer(MediaPlayerEntity):  # pylint: disable=too-many
         _attr_device_class (str | None): The device class of the entity.
         _attr_unique_id (str | None): The unique identifier of the entity.
         _browse_media_entity (str | None): The entity id used to browse media.
+        _ignore_season_episode_unknown (bool): Whether a season or an episode set to -1 is reported as unavailable.
+        _refresh_active_child (bool): Whether the active child is periodically asked to refresh itself while playing.
+        _hidden_features (MediaPlayerEntityFeature): The features removed from the ones this player advertises.
 
     """
 
@@ -310,6 +328,13 @@ class CustomUniversalMediaPlayer(MediaPlayerEntity):  # pylint: disable=too-many
         self._state_template = config.get(CONF_STATE_TEMPLATE)
         self._attr_device_class = config.get(CONF_DEVICE_CLASS)
         self._attr_unique_id = config.get(CONF_UNIQUE_ID)
+        self._ignore_season_episode_unknown = bool(config.get(CONF_IGNORE_SEASON_EPISODE_UNKNOWN, False))
+        self._refresh_active_child = bool(config.get(CONF_REFRESH_ACTIVE_CHILD, False))
+        self._hidden_features = MediaPlayerEntityFeature(0)
+        for hidden in cast("list[str]", config.get(CONF_HIDDEN_FEATURES) or []):
+            feature_name = str(hidden).lower()
+            if feature_name in HIDDEN_FEATURE_OPTIONS:
+                self._hidden_features |= MediaPlayerEntityFeature[feature_name.upper()]
         self._browse_media_entity = config.get(CONF_BROWSE_MEDIA_ENTITY)
         if self._browse_media_entity and not valid_entity_id(self._browse_media_entity):
             # The schema and the UI's entity picker both ask for an entity_id,
@@ -393,6 +418,38 @@ class CustomUniversalMediaPlayer(MediaPlayerEntity):  # pylint: disable=too-many
 
         self.async_on_remove(async_track_state_change_event(self.hass, list(set(depend)), _async_on_dependency_update))
 
+        if self._refresh_active_child:
+            self.async_on_remove(
+                async_track_time_interval(self.hass, self._async_refresh_active_child, REFRESH_ACTIVE_CHILD_INTERVAL),
+            )
+
+    async def _async_refresh_active_child(self, _now: datetime | None = None) -> None:
+        """Ask the active child to refresh itself while it is playing.
+
+        A child may change what it plays (e.g. the programme of a TV channel)
+        without publishing a new state. The player only follows the state
+        changes of its children, so it would keep showing the previous title.
+        Forcing the child to update makes it publish the change, which the
+        player then picks up.
+
+        Args:
+            _now (datetime | None): The time the interval fired at, unused.
+
+        """
+        child_state = self._child_state
+        if child_state is None or child_state.state != MediaPlayerState.PLAYING:
+            return
+
+        component: EntityComponent[MediaPlayerEntity] | None = self.hass.data.get(MEDIA_PLAYER_DOMAIN)
+        if component is None or (entity := component.get_entity(child_state.entity_id)) is None:
+            return
+
+        try:
+            await entity.async_update_ha_state(force_refresh=True)
+        except Exception:  # pylint: disable=broad-exception-caught
+            # A failing child must not stop the next refreshes.
+            _LOGGER.debug("%s: refreshing %s failed", self._attr_name, child_state.entity_id, exc_info=True)
+
     def _entity_lkp(self, entity_id: str, state_attr: str | None = None) -> Any:
         """Look up an entity state or attribute value.
 
@@ -446,6 +503,25 @@ class CustomUniversalMediaPlayer(MediaPlayerEntity):  # pylint: disable=too-many
             return self._entity_lkp(self._attrs[attr_name][0], self._attrs[attr_name][1])
 
         return self._child_attr(attr_name)
+
+    def _season_episode_attr(self, attr_name: str) -> Any:
+        """Return the season or episode value, hiding the "unknown" marker if configured.
+
+        Some sources (e.g. Kodi) send -1 when there is no season or episode,
+        which would otherwise be displayed as "S-1 - E-1".
+
+        Args:
+            attr_name (str): ATTR_MEDIA_SEASON or ATTR_MEDIA_EPISODE.
+
+        Returns:
+            Any: The value, or None if it is the "unknown" marker and the
+            ignore_season_episode_unknown option is enabled.
+
+        """
+        value = self._override_or_child_attr(attr_name)
+        if self._ignore_season_episode_unknown and value in UNKNOWN_SEASON_EPISODE_VALUES:
+            return None
+        return value
 
     def _child_attr(self, attr_name: str) -> Any:
         """Return the active child's attributes.
@@ -742,7 +818,7 @@ class CustomUniversalMediaPlayer(MediaPlayerEntity):  # pylint: disable=too-many
             str | None: The season identifier, or None if unavailable.
 
         """
-        return self._override_or_child_attr(ATTR_MEDIA_SEASON)
+        return self._season_episode_attr(ATTR_MEDIA_SEASON)
 
     @property
     @override
@@ -753,7 +829,7 @@ class CustomUniversalMediaPlayer(MediaPlayerEntity):  # pylint: disable=too-many
             str | None: The episode identifier, or None if unavailable.
 
         """
-        return self._override_or_child_attr(ATTR_MEDIA_EPISODE)
+        return self._season_episode_attr(ATTR_MEDIA_EPISODE)
 
     @property
     @override
@@ -931,7 +1007,8 @@ class CustomUniversalMediaPlayer(MediaPlayerEntity):  # pylint: disable=too-many
         if SERVICE_SELECT_SOUND_MODE in self._cmds and ATTR_SOUND_MODE_LIST in self._attrs:
             flags |= MediaPlayerEntityFeature.SELECT_SOUND_MODE
 
-        return flags
+        # Applied last, so a hidden feature stays hidden whatever its source (child or configured command)
+        return flags & ~self._hidden_features
 
     @property
     @override

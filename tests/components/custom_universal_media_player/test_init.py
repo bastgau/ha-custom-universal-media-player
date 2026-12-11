@@ -1,6 +1,6 @@
 """Tests for the custom universal media player setup and teardown."""
 
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant.common import MockConfigEntry
 
 from homeassistant.components.media_player.const import MediaPlayerDeviceClass
 from homeassistant.config_entries import ConfigEntryState

@@ -124,7 +124,7 @@
       },
       "config_attributes_custom": {
         "title": "Configure attributes - Custom (YAML)",
-        "description": "**By default, the state and attributes come from the active child. Use attributes to pull a specific attribute from a different entity instead.**\n\nEnter attribute overrides as YAML. Format: attribute_name: \"entity_id|attribute\"{problems}",
+        "description": "**By default, the state and attributes come from the active child. Use attributes to pull a specific attribute from a different entity instead.**\n\nEnter attribute overrides as YAML. Format: attribute_name: \"entity_id|attribute\". If the editor flags a syntax error, fix it before submitting: only the last valid YAML is sent.{problems}",
         "data": {
           "attributes": "Attributes (YAML)"
         },
@@ -134,7 +134,7 @@
       },
       "config_commands_custom": {
         "title": "Configure commands - Custom (YAML)",
-        "description": "**By default, every command is sent to the active child. Use commands to send a specific command to a different entity or action instead.**\n\nThis is the YAML for all commands. You can edit it directly, for example to add extra data or change the action/target.{problems}",
+        "description": "**By default, every command is sent to the active child. Use commands to send a specific command to a different entity or action instead.**\n\nThis is the YAML for all commands. You can edit it directly, for example to add extra data or change the action/target. If the editor flags a syntax error, fix it before submitting: only the last valid YAML is sent.{problems}",
         "data": {
           "commands": "Commands (YAML)"
         },
@@ -152,6 +152,7 @@
           "config_custom": "Configure commands - Custom (YAML)",
           "config_attributes": "Configure attributes - Custom (YAML)",
           "config_advanced": "Advanced configuration",
+          "config_export": "Export full configuration (YAML)",
           "config_save": "Finalize configuration"
         }
       },
@@ -179,12 +180,18 @@
         "data": {
           "browse_media_entity": "Browse media entity",
           "active_child_template": "Active child template",
-          "state_template": "State template"
+          "state_template": "State template",
+          "hidden_features": "Hidden features",
+          "ignore_season_episode_unknown": "Ignore unknown season and episode",
+          "refresh_active_child": "Refresh active child"
         },
         "data_description": {
           "browse_media_entity": "Allows override the browse media entity to desired media player. Only affects browsing the media library - playback is still sent to the active child (or the play_media command override, if set).",
           "active_child_template": "A template that will allow you to select (override) active child. Must return the entity_id of the child selected as active, or None to use the default behavior.",
-          "state_template": "A template can be specified to render the state of the media player. In this way, the state may depend on entities that are not themselves media players, like switches or input booleans."
+          "state_template": "A template can be specified to render the state of the media player. In this way, the state may depend on entities that are not themselves media players, like switches or input booleans.",
+          "hidden_features": "Features to remove from the ones this player announces, so their buttons are not shown. Applied last, after the features added by the configured commands. Warning: Home Assistant refuses to call an action whose feature is not announced, so a hidden feature also disables the matching action (e.g. media_player.media_next_track), even if a command is configured for it. Empty by default (nothing hidden).",
+          "ignore_season_episode_unknown": "Some sources (e.g. Kodi) send -1 when there is no season or episode, which is displayed as S-1 - E-1. When enabled, a season or an episode set to -1 is treated as not available. Disabled by default.",
+          "refresh_active_child": "Some children change what they play (e.g. the programme of a TV channel) without publishing a new state, so the title is not updated. When enabled, the active child is asked to refresh itself every 30 seconds while it is playing. This may increase the load on the child integration. Disabled by default."
         }
       },
       "config_guided_no_children": {
@@ -193,6 +200,16 @@
         "menu_options": {
           "config_children": "Edit children",
           "config_menu": "Go back"
+        }
+      },
+      "config_export": {
+        "title": "Export full configuration (YAML)",
+        "description": "This is the YAML equivalent of the whole configuration entered so far, as it would be written in `configuration.yaml`. Copy it from the field below. Nothing is changed by submitting this form.",
+        "data": {
+          "export": "Configuration (YAML)"
+        },
+        "data_description": {
+          "export": "Read-only in practice: edits made here are ignored. Use the other menu entries to change the configuration."
         }
       }
     },
@@ -217,6 +234,32 @@
         "speaker": "Speaker",
         "receiver": "Receiver",
         "projector": "Projector"
+      }
+    },
+    "hidden_features": {
+      "options": {
+        "pause": "Pause",
+        "seek": "Seek",
+        "volume_set": "Volume set",
+        "volume_mute": "Volume mute",
+        "previous_track": "Previous track",
+        "next_track": "Next track",
+        "turn_on": "Turn on",
+        "turn_off": "Turn off",
+        "play_media": "Play media",
+        "volume_step": "Volume step (up/down)",
+        "select_source": "Select source",
+        "stop": "Stop",
+        "clear_playlist": "Clear playlist",
+        "play": "Play",
+        "shuffle_set": "Shuffle",
+        "select_sound_mode": "Select sound mode",
+        "browse_media": "Browse media",
+        "repeat_set": "Repeat",
+        "grouping": "Grouping",
+        "media_announce": "Media announce",
+        "media_enqueue": "Media enqueue",
+        "search_media": "Search media"
       }
     }
   },

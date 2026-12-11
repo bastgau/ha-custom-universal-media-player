@@ -1,5 +1,6 @@
 """Tests for the custom universal media player entity."""
 
+from datetime import timedelta
 from typing import Any
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -11,11 +12,15 @@ from custom_components.custom_universal_media_player.const import (
     CONF_BROWSE_MEDIA_ENTITY,
     CONF_CHILDREN,
     CONF_COMMANDS,
+    CONF_HIDDEN_FEATURES,
+    CONF_IGNORE_SEASON_EPISODE_UNKNOWN,
+    CONF_REFRESH_ACTIVE_CHILD,
     DOMAIN,
+    REFRESH_ACTIVE_CHILD_INTERVAL,
 )
 from custom_components.custom_universal_media_player.media_player import async_setup_platform
 import pytest
-from pytest_homeassistant_custom_component.common import async_mock_service
+from pytest_homeassistant.common import async_fire_time_changed, async_mock_service
 
 from homeassistant.components.media_player.browse_media import BrowseMedia
 from homeassistant.components.media_player.const import (
@@ -84,6 +89,7 @@ from homeassistant.const import (
     STATE_UNKNOWN,
 )
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import ServiceNotSupported
 from homeassistant.util import dt as dt_util
 
 from .conftest import CHILD_SPEAKER, CHILD_TV, PLAYER, SetupPlayer, get_player, set_child_state
@@ -306,6 +312,216 @@ CHILD_ATTRIBUTES: dict[str, Any] = {
     ATTR_ASSUMED_STATE: True,
     ATTR_ENTITY_PICTURE: "https://example.com/cover.png",
 }
+
+
+@pytest.mark.parametrize("attribute", [ATTR_MEDIA_SEASON, ATTR_MEDIA_EPISODE])
+@pytest.mark.parametrize("unknown_value", [-1, "-1"])
+async def test_unknown_season_and_episode_are_kept_by_default(
+    hass: HomeAssistant,
+    setup_player: SetupPlayer,
+    attribute: str,
+    unknown_value: Any,
+) -> None:
+    """Without the option, a -1 season or episode is republished as is."""
+    await setup_player(**{CONF_CHILDREN: [CHILD_TV]})
+
+    await set_child_state(hass, CHILD_TV, MediaPlayerState.PLAYING, **{attribute: unknown_value})
+
+    assert hass.states.get(PLAYER).attributes[attribute] == unknown_value
+
+
+@pytest.mark.parametrize("attribute", [ATTR_MEDIA_SEASON, ATTR_MEDIA_EPISODE])
+@pytest.mark.parametrize("unknown_value", [-1, "-1"])
+async def test_unknown_season_and_episode_are_hidden_when_enabled(
+    hass: HomeAssistant,
+    setup_player: SetupPlayer,
+    attribute: str,
+    unknown_value: Any,
+) -> None:
+    """With the option, a -1 season or episode is not published."""
+    await setup_player(**{CONF_CHILDREN: [CHILD_TV], CONF_IGNORE_SEASON_EPISODE_UNKNOWN: True})
+
+    await set_child_state(hass, CHILD_TV, MediaPlayerState.PLAYING, **{attribute: unknown_value})
+
+    assert attribute not in hass.states.get(PLAYER).attributes
+
+
+@pytest.mark.parametrize(
+    ("attribute", "expected"),
+    [(ATTR_MEDIA_SEASON, "1"), (ATTR_MEDIA_EPISODE, "2")],
+)
+async def test_known_season_and_episode_are_kept_when_enabled(
+    hass: HomeAssistant,
+    setup_player: SetupPlayer,
+    attribute: str,
+    expected: str,
+) -> None:
+    """The option only hides the -1 marker, real values still go through."""
+    await setup_player(**{CONF_CHILDREN: [CHILD_TV], CONF_IGNORE_SEASON_EPISODE_UNKNOWN: True})
+
+    await set_child_state(hass, CHILD_TV, MediaPlayerState.PLAYING, **{attribute: expected})
+
+    assert hass.states.get(PLAYER).attributes[attribute] == expected
+
+
+async def test_unknown_season_from_an_override_is_hidden_when_enabled(
+    hass: HomeAssistant,
+    setup_player: SetupPlayer,
+) -> None:
+    """The option also applies to a season read through an attribute override."""
+    await setup_player(
+        **{
+            CONF_CHILDREN: [CHILD_TV],
+            CONF_ATTRS: {ATTR_MEDIA_SEASON: f"{CHILD_SPEAKER}|{ATTR_MEDIA_SEASON}"},
+            CONF_IGNORE_SEASON_EPISODE_UNKNOWN: True,
+        },
+    )
+
+    hass.states.async_set(CHILD_SPEAKER, MediaPlayerState.PLAYING, {ATTR_MEDIA_SEASON: -1})
+    await set_child_state(hass, CHILD_TV, MediaPlayerState.PLAYING)
+
+    assert ATTR_MEDIA_SEASON not in hass.states.get(PLAYER).attributes
+
+
+async def _fire_refresh_interval(hass: HomeAssistant) -> None:
+    """Move the clock past the active child refresh interval."""
+    async_fire_time_changed(hass, dt_util.utcnow() + REFRESH_ACTIVE_CHILD_INTERVAL + timedelta(seconds=1))
+    await hass.async_block_till_done()
+
+
+async def test_active_child_is_not_refreshed_by_default(
+    hass: HomeAssistant,
+    setup_player: SetupPlayer,
+) -> None:
+    """Without the option, the player never asks its child to refresh."""
+    await setup_player(**{CONF_CHILDREN: [CHILD_TV]})
+    await set_child_state(hass, CHILD_TV, MediaPlayerState.PLAYING)
+
+    target = Mock()
+    target.async_update_ha_state = AsyncMock()
+    component = hass.data[MEDIA_PLAYER_DOMAIN]
+    with patch.object(component, "get_entity", return_value=target):
+        await _fire_refresh_interval(hass)
+
+    target.async_update_ha_state.assert_not_awaited()
+
+
+async def test_playing_active_child_is_refreshed_and_the_title_follows(
+    hass: HomeAssistant,
+    setup_player: SetupPlayer,
+) -> None:
+    """The playing active child is forced to refresh, and its new title reaches the player."""
+    await setup_player(**{CONF_CHILDREN: [CHILD_TV], CONF_REFRESH_ACTIVE_CHILD: True})
+    await set_child_state(hass, CHILD_TV, MediaPlayerState.PLAYING, **{ATTR_MEDIA_TITLE: "Old programme"})
+    assert hass.states.get(PLAYER).attributes[ATTR_MEDIA_TITLE] == "Old programme"
+
+    async def _publish_new_title(**_kwargs: Any) -> None:
+        # A forced refresh makes the child publish what it now plays
+        hass.states.async_set(CHILD_TV, MediaPlayerState.PLAYING, {ATTR_MEDIA_TITLE: "New programme"})
+
+    target = Mock()
+    target.async_update_ha_state = AsyncMock(side_effect=_publish_new_title)
+    component = hass.data[MEDIA_PLAYER_DOMAIN]
+    with patch.object(component, "get_entity", return_value=target) as get_entity:
+        await _fire_refresh_interval(hass)
+
+    assert get_entity.call_args.args == (CHILD_TV,)
+    target.async_update_ha_state.assert_awaited_once_with(force_refresh=True)
+    assert hass.states.get(PLAYER).attributes[ATTR_MEDIA_TITLE] == "New programme"
+
+
+@pytest.mark.parametrize("child_state", [MediaPlayerState.PAUSED, MediaPlayerState.IDLE, MediaPlayerState.OFF])
+async def test_active_child_that_is_not_playing_is_not_refreshed(
+    hass: HomeAssistant,
+    setup_player: SetupPlayer,
+    child_state: MediaPlayerState,
+) -> None:
+    """A child that is not playing is left alone."""
+    await setup_player(**{CONF_CHILDREN: [CHILD_TV], CONF_REFRESH_ACTIVE_CHILD: True})
+    await set_child_state(hass, CHILD_TV, child_state)
+
+    target = Mock()
+    target.async_update_ha_state = AsyncMock()
+    component = hass.data[MEDIA_PLAYER_DOMAIN]
+    with patch.object(component, "get_entity", return_value=target):
+        await _fire_refresh_interval(hass)
+
+    target.async_update_ha_state.assert_not_awaited()
+
+
+async def test_only_the_active_child_is_refreshed(
+    hass: HomeAssistant,
+    setup_player: SetupPlayer,
+) -> None:
+    """With several children, only the one the player shows is refreshed."""
+    await setup_player(**{CONF_CHILDREN: [CHILD_SPEAKER, CHILD_TV], CONF_REFRESH_ACTIVE_CHILD: True})
+    await set_child_state(hass, CHILD_SPEAKER, MediaPlayerState.PAUSED)
+    await set_child_state(hass, CHILD_TV, MediaPlayerState.PLAYING)
+
+    target = Mock()
+    target.async_update_ha_state = AsyncMock()
+    component = hass.data[MEDIA_PLAYER_DOMAIN]
+    with patch.object(component, "get_entity", return_value=target) as get_entity:
+        await _fire_refresh_interval(hass)
+
+    assert [call.args for call in get_entity.call_args_list] == [(CHILD_TV,)]
+    target.async_update_ha_state.assert_awaited_once_with(force_refresh=True)
+
+
+async def test_active_child_without_an_entity_is_skipped(
+    hass: HomeAssistant,
+    setup_player: SetupPlayer,
+) -> None:
+    """A child that is only a state (no entity object behind it) cannot be refreshed."""
+    await setup_player(**{CONF_CHILDREN: [CHILD_TV], CONF_REFRESH_ACTIVE_CHILD: True})
+    await set_child_state(hass, CHILD_TV, MediaPlayerState.PLAYING)
+
+    component = hass.data[MEDIA_PLAYER_DOMAIN]
+    with patch.object(component, "get_entity", return_value=None) as get_entity:
+        await _fire_refresh_interval(hass)
+
+    assert get_entity.call_count == 1
+
+
+async def test_a_failing_refresh_does_not_stop_the_next_ones(
+    hass: HomeAssistant,
+    setup_player: SetupPlayer,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A child raising on refresh is logged and the next interval still refreshes it."""
+    await setup_player(**{CONF_CHILDREN: [CHILD_TV], CONF_REFRESH_ACTIVE_CHILD: True})
+    await set_child_state(hass, CHILD_TV, MediaPlayerState.PLAYING)
+
+    target = Mock()
+    target.async_update_ha_state = AsyncMock(side_effect=RuntimeError("boom"))
+    component = hass.data[MEDIA_PLAYER_DOMAIN]
+    with caplog.at_level("DEBUG"), patch.object(component, "get_entity", return_value=target):
+        await _fire_refresh_interval(hass)
+        async_fire_time_changed(hass, dt_util.utcnow() + 2 * REFRESH_ACTIVE_CHILD_INTERVAL + timedelta(seconds=2))
+        await hass.async_block_till_done()
+
+    assert target.async_update_ha_state.await_count == 2
+    assert f"refreshing {CHILD_TV} failed" in caplog.text
+
+
+async def test_refresh_stops_when_the_player_is_removed(
+    hass: HomeAssistant,
+    setup_player: SetupPlayer,
+) -> None:
+    """Unloading the entry removes the interval."""
+    entry = await setup_player(**{CONF_CHILDREN: [CHILD_TV], CONF_REFRESH_ACTIVE_CHILD: True})
+    await set_child_state(hass, CHILD_TV, MediaPlayerState.PLAYING)
+
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+
+    target = Mock()
+    target.async_update_ha_state = AsyncMock()
+    component = hass.data[MEDIA_PLAYER_DOMAIN]
+    with patch.object(component, "get_entity", return_value=target):
+        await _fire_refresh_interval(hass)
+
+    target.async_update_ha_state.assert_not_awaited()
 
 
 @pytest.mark.parametrize(
@@ -702,6 +918,140 @@ async def test_commands_needing_an_attribute_override(
     )
 
     assert attribute not in get_player(hass).supported_features
+
+
+async def test_hidden_features_are_removed_from_the_child_features(
+    hass: HomeAssistant,
+    setup_player: SetupPlayer,
+) -> None:
+    """A hidden feature the active child announces is no longer advertised, the others stay."""
+    await setup_player(**{CONF_CHILDREN: [CHILD_TV], CONF_HIDDEN_FEATURES: ["next_track", "VOLUME_SET"]})
+
+    await set_child_state(
+        hass,
+        CHILD_TV,
+        MediaPlayerState.PLAYING,
+        **{
+            ATTR_SUPPORTED_FEATURES: MediaPlayerEntityFeature.PLAY
+            | MediaPlayerEntityFeature.NEXT_TRACK
+            | MediaPlayerEntityFeature.VOLUME_SET,
+        },
+    )
+
+    features = get_player(hass).supported_features
+    assert MediaPlayerEntityFeature.PLAY in features
+    assert MediaPlayerEntityFeature.NEXT_TRACK not in features
+    assert MediaPlayerEntityFeature.VOLUME_SET not in features
+
+
+async def test_hidden_features_win_over_configured_commands(
+    hass: HomeAssistant,
+    setup_player: SetupPlayer,
+) -> None:
+    """A feature added by a configured command is hidden too: the mask is applied last."""
+    await setup_player(
+        **{
+            CONF_COMMANDS: {
+                SERVICE_VOLUME_SET: _command(f"{MEDIA_PLAYER_DOMAIN}.{SERVICE_VOLUME_SET}"),
+                SERVICE_TURN_ON: _command(f"{MEDIA_PLAYER_DOMAIN}.{SERVICE_TURN_ON}"),
+            },
+            CONF_HIDDEN_FEATURES: ["volume_set"],
+        },
+    )
+
+    features = get_player(hass).supported_features
+    assert MediaPlayerEntityFeature.VOLUME_SET not in features
+    assert MediaPlayerEntityFeature.TURN_ON in features
+
+
+async def test_hidden_features_can_hide_browsing_and_grouping(
+    hass: HomeAssistant,
+    setup_player: SetupPlayer,
+) -> None:
+    """Features this integration derives itself can be hidden as well."""
+    await setup_player(
+        **{
+            CONF_BROWSE_MEDIA_ENTITY: CHILD_SPEAKER,
+            CONF_COMMANDS: {"join": _command(f"{MEDIA_PLAYER_DOMAIN}.join")},
+            CONF_HIDDEN_FEATURES: ["browse_media", "grouping"],
+        },
+    )
+
+    features = get_player(hass).supported_features
+    assert MediaPlayerEntityFeature.BROWSE_MEDIA not in features
+    assert MediaPlayerEntityFeature.GROUPING not in features
+
+
+async def test_nothing_is_hidden_by_default(
+    hass: HomeAssistant,
+    setup_player: SetupPlayer,
+) -> None:
+    """Without the option the features are unchanged."""
+    await setup_player(**{CONF_COMMANDS: {SERVICE_TURN_ON: _command(f"{MEDIA_PLAYER_DOMAIN}.{SERVICE_TURN_ON}")}})
+
+    assert MediaPlayerEntityFeature.TURN_ON in get_player(hass).supported_features
+
+
+async def test_unknown_hidden_feature_in_an_entry_is_ignored(
+    hass: HomeAssistant,
+    setup_player: SetupPlayer,
+) -> None:
+    """A name that is no feature (an entry edited by hand) hides nothing and does not break the setup."""
+    await setup_player(
+        **{
+            CONF_COMMANDS: {SERVICE_TURN_ON: _command(f"{MEDIA_PLAYER_DOMAIN}.{SERVICE_TURN_ON}")},
+            CONF_HIDDEN_FEATURES: ["not_a_feature"],
+        },
+    )
+
+    assert MediaPlayerEntityFeature.TURN_ON in get_player(hass).supported_features
+
+
+async def test_hidden_feature_makes_home_assistant_refuse_the_matching_action(
+    hass: HomeAssistant,
+    setup_player: SetupPlayer,
+) -> None:
+    """The action of a hidden feature is refused by Home Assistant even if a command is configured for it."""
+    await setup_player(
+        **{
+            CONF_COMMANDS: {
+                SERVICE_MEDIA_NEXT_TRACK: {"action": "script.turn_on", "target": {ATTR_ENTITY_ID: "script.next"}}
+            },
+            CONF_HIDDEN_FEATURES: ["next_track"],
+        },
+    )
+    calls = async_mock_service(hass, "script", SERVICE_TURN_ON)
+
+    with pytest.raises(ServiceNotSupported):
+        await hass.services.async_call(
+            MEDIA_PLAYER_DOMAIN,
+            SERVICE_MEDIA_NEXT_TRACK,
+            {ATTR_ENTITY_ID: PLAYER},
+            blocking=True,
+        )
+
+    assert not calls
+
+
+async def test_configured_command_runs_when_its_feature_is_not_hidden(
+    hass: HomeAssistant,
+    setup_player: SetupPlayer,
+) -> None:
+    """Control for the test above: without the hidden feature, the same call reaches the configured command."""
+    await setup_player(
+        **{
+            CONF_COMMANDS: {
+                SERVICE_MEDIA_NEXT_TRACK: {"action": "script.turn_on", "target": {ATTR_ENTITY_ID: "script.next"}}
+            },
+        },
+    )
+    calls = async_mock_service(hass, "script", SERVICE_TURN_ON)
+
+    await hass.services.async_call(
+        MEDIA_PLAYER_DOMAIN, SERVICE_MEDIA_NEXT_TRACK, {ATTR_ENTITY_ID: PLAYER}, blocking=True
+    )
+
+    assert len(calls) == 1
 
 
 async def test_browse_media_entity_advertises_browsing(

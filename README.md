@@ -12,7 +12,7 @@
 </p>
 
 > [!IMPORTANT]
-> Starting from this version, this integration requires **Home Assistant 2026.10.0 or newer**. If you are running an older version of Home Assistant, please stay on a previous release of this integration.
+> Starting from this version, this integration requires **Home Assistant 2026.11.0 or newer**. If you are running an older version of Home Assistant, please stay on a previous release of this integration.
 
 Original component : [Universal media player](https://www.home-assistant.io/integrations/universal/)
 
@@ -75,9 +75,10 @@ The integration is configured through the Home Assistant UI (config flow), no YA
 3. **Configuration menu**, from which you can:
    - **Edit children** or **Edit device class** at any time.
    - **Configure commands - Guided**: pick, per command (power, playback, navigation, volume, source, grouping), which child entity and action it should call.
-   - **Configure commands - Custom (YAML)**: review or write the raw command mapping as YAML, for cases the guided picker can't express (e.g. multiple target entities, extra service data).
+   - **Configure commands - Custom (YAML)**: review or write the raw command mapping as YAML in Home Assistant's code editor (syntax highlighting, YAML errors marked as you type, entity id completion), for cases the guided picker can't express (e.g. multiple target entities, extra service data).
    - **Configure attributes - Custom (YAML)**: override attributes by pointing them at a child entity's state or attribute (`entity_id|attribute`).
-   - **Advanced configuration**: set an optional `browse_media` entity, an `active_child_template`, and a `state_template`.
+   - **Advanced configuration**: set an optional `browse_media` entity, an `active_child_template`, a `state_template`, and `hidden_features` (empty by default): a list of features to remove from the ones the player advertises, so their buttons are not shown (e.g. `next_track`, `previous_track`, `volume_set`; any `MediaPlayerEntityFeature` name, in lowercase). The removal is applied last, after the features added by the configured commands, so a hidden feature stays hidden even if a command is configured for it. Warning: Home Assistant refuses to call an action whose feature is not advertised, so hiding a feature also disables the matching action (e.g. `media_player.media_next_track` fails on this player), automations and scripts included. Also `ignore_season_episode_unknown` (disabled by default): some sources such as Kodi send `-1` when there is no season or episode, which is displayed as `S-1 - E-1`; when enabled, a season or an episode set to `-1` is treated as not available. Also `refresh_active_child` (disabled by default): some children change what they play (e.g. the programme of a TV channel) without publishing a new state, so the title is not updated; when enabled, the active child is asked to refresh itself every 30 seconds while it is playing, which may increase the load on the child integration.
+   - **Export full configuration (YAML)**: show the whole configuration entered so far as the equivalent `media_player:` YAML block, ready to copy (for a backup, to share it, or to go back to a YAML setup). Options left at their default are omitted. Nothing is changed by this screen.
    - **Finalize configuration** to save.
 
 Existing YAML-based setups (`media_player: - platform: custom_universal_media_player`) are still imported automatically into a config entry, with a repair issue flagged to migrate away from YAML. Please check the notice of the [universal media player](https://www.home-assistant.io/integrations/universal/#usage-examples) for the underlying attribute/command semantics.
