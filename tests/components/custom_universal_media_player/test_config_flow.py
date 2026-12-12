@@ -392,25 +392,61 @@ async def test_custom_yaml_commands_keep_templates_as_strings(hass: HomeAssistan
     }
 
 
-async def test_custom_yaml_commands_can_be_cleared(hass: HomeAssistant) -> None:
-    """Submitting an empty editor removes every command."""
+@pytest.mark.parametrize(
+    "command",
+    [
+        {"action": f"{MEDIA_PLAYER_DOMAIN}.turn_on", "target": {"entity_id": "{{ 'media_player.nope' }}"}},
+        {"action": "{{ 'script.not_registered' }}", "target": {"entity_id": [CHILD_TV]}},
+        {"action": f"{MEDIA_PLAYER_DOMAIN}.turn_on", "target": "{{ {'entity_id': 'media_player.nope'} }}"},
+    ],
+    ids=["entity_id", "action", "target"],
+)
+async def test_templated_commands_are_stored_without_being_checked(
+    hass: HomeAssistant,
+    command: dict[str, Any],
+) -> None:
+    """A templated entity, action or target is skipped by the checks and stored as its source."""
     flow_id = await start_flow(hass)
     await choose(hass, flow_id, "config_custom")
-    await hass.config_entries.flow.async_configure(
-        flow_id,
-        {
-            CONF_COMMANDS: yaml.safe_load(
-                f"turn_on:\n  action: {MEDIA_PLAYER_DOMAIN}.turn_on\n  target:\n    entity_id: {CHILD_TV}\n"
-            )
-        },
-    )
 
-    await choose(hass, flow_id, "config_custom")
-    result = await hass.config_entries.flow.async_configure(flow_id, {CONF_COMMANDS: {}})
+    result = await hass.config_entries.flow.async_configure(flow_id, {CONF_COMMANDS: {SERVICE_TURN_ON: command}})
     assert result["type"] is FlowResultType.MENU
 
     result = await choose(hass, flow_id, "config_save")
-    assert result["data"][CONF_COMMANDS] == {}
+    assert result["data"][CONF_COMMANDS] == {SERVICE_TURN_ON: command}
+
+
+@pytest.mark.parametrize(
+    ("step", "field", "stored"),
+    [
+        (
+            "config_custom",
+            CONF_COMMANDS,
+            {SERVICE_TURN_ON: {"action": f"{MEDIA_PLAYER_DOMAIN}.turn_on", "target": {"entity_id": CHILD_TV}}},
+        ),
+        ("config_attributes", CONF_ATTRS, {ATTR_INPUT_SOURCE_LIST: f"{CHILD_TV}|{ATTR_INPUT_SOURCE_LIST}"}),
+    ],
+    ids=["commands", "attributes"],
+)
+@pytest.mark.parametrize("sent_empty", [True, False], ids=["sent_empty", "left_out"])
+async def test_emptying_a_yaml_editor_clears_what_was_stored(
+    hass: HomeAssistant,
+    step: str,
+    field: str,
+    stored: dict[str, Any],
+    sent_empty: bool,
+) -> None:
+    """An editor that comes back empty removes the stored value, with no static default refilling it."""
+    flow_id = await start_flow(hass)
+    await choose(hass, flow_id, step)
+    await hass.config_entries.flow.async_configure(flow_id, {field: stored})
+
+    await choose(hass, flow_id, step)
+    result = await hass.config_entries.flow.async_configure(flow_id, {field: {}} if sent_empty else {})
+    assert result["type"] is FlowResultType.MENU
+
+    result = await choose(hass, flow_id, "config_save")
+    assert result["data"][field] == {}
 
 
 @pytest.mark.parametrize(
@@ -608,18 +644,6 @@ async def test_attributes_yaml_is_stored(hass: HomeAssistant) -> None:
     }
 
 
-async def test_attributes_yaml_can_be_cleared(hass: HomeAssistant) -> None:
-    """An empty attributes textarea stores no override."""
-    flow_id = await start_flow(hass)
-    await choose(hass, flow_id, "config_attributes")
-
-    result = await hass.config_entries.flow.async_configure(flow_id, {CONF_ATTRS: {}})
-    assert result["type"] is FlowResultType.MENU
-
-    result = await choose(hass, flow_id, "config_save")
-    assert result["data"][CONF_ATTRS] == {}
-
-
 @pytest.mark.parametrize(
     "submitted",
     [["source_list"], {"source_list": {"nested": "mapping"}}, {"Not a slug": f"{CHILD_TV}|source_list"}],
@@ -773,6 +797,8 @@ async def test_state_template_must_render_to_a_string(
         "{{ 'media_player.nope' }}",  # no such entity
         "{{ 'switch.amplifier' }}",  # not a media player
         "{{ 1 == 1 }}",  # not even a string
+        "null",  # not a Python literal, so it stays the string "null", which names no entity
+        "{{ undefined_variable.attribute }}",  # fails to render
     ],
 )
 async def test_active_child_template_must_name_a_media_player(
@@ -793,14 +819,19 @@ async def test_active_child_template_must_name_a_media_player(
     assert result["errors"] == {CONF_ACTIVE_CHILD_TEMPLATE: "invalid_active_child_template_result"}
 
 
-async def test_active_child_template_may_render_to_nothing(hass: HomeAssistant) -> None:
-    """An empty result is allowed: no child is active right now."""
+@pytest.mark.parametrize(
+    "raw_template",
+    ["{{ '' }}", "{{ none }}"],
+    ids=["empty_string", "none"],
+)
+async def test_active_child_template_may_render_to_nothing(hass: HomeAssistant, raw_template: str) -> None:
+    """A template resolving to an empty string or None is allowed: no child is active right now."""
     flow_id = await start_flow(hass)
     await choose(hass, flow_id, "config_advanced")
 
     result = await hass.config_entries.flow.async_configure(
         flow_id,
-        {CONF_ACTIVE_CHILD_TEMPLATE: "{{ '' }}"},
+        {CONF_ACTIVE_CHILD_TEMPLATE: raw_template},
     )
 
     assert result["type"] is FlowResultType.MENU
@@ -1005,11 +1036,11 @@ def test_parse_attribute_value(value: str, expected: tuple[list[str], str | None
 
 
 async def test_find_unknown_entities_reports_an_empty_target(hass: HomeAssistant) -> None:
-    """A target holding a blank entity id is reported as "(empty)"."""
+    """A null entity id in a target (YAML "entity_id:" with an empty item) is reported as "(empty)"."""
     flow = CustomUniversalMediaPlayerConfigFlow()
     flow.hass = hass
 
-    unknown = flow._find_unknown_entities({SERVICE_TURN_ON: {"target": {"entity_id": ["", CHILD_TV]}}})
+    unknown = flow._find_unknown_entities({SERVICE_TURN_ON: {"target": {"entity_id": [None, CHILD_TV]}}})
 
     assert unknown == {"(empty)"}
 
@@ -1090,6 +1121,27 @@ async def test_guided_picker_keeps_an_action_the_children_do_not_support(
         _entity_field("join"): CHILD_TV,
         _action_field("join"): f"{MEDIA_PLAYER_DOMAIN}.join",
     }
+
+
+async def test_guided_picker_does_not_suggest_a_cleared_command_again(hass: HomeAssistant) -> None:
+    """A command emptied in the picker is gone, even when a single child could be suggested."""
+    flow_id = await start_flow(hass, children=[CHILD_TV])
+    await choose(hass, flow_id, "config_guided")
+    await hass.config_entries.flow.async_configure(
+        flow_id,
+        {
+            _category_section("power"): {
+                _entity_field(SERVICE_TURN_ON): CHILD_TV,
+                _action_field(SERVICE_TURN_ON): f"{MEDIA_PLAYER_DOMAIN}.{SERVICE_TURN_ON}",
+            },
+        },
+    )
+
+    await choose(hass, flow_id, "config_guided")
+    await hass.config_entries.flow.async_configure(flow_id, {_category_section("power"): {}})
+    result = await choose(hass, flow_id, "config_guided")
+
+    assert _section_suggestions(result, "power") == {}
 
 
 async def test_guided_picker_drops_a_command_targeting_a_dropped_child(
