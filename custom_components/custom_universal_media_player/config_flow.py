@@ -64,7 +64,7 @@ from homeassistant.helpers.selector import (
     TextSelector,  # pyright: ignore[reportUnknownVariableType]
     TextSelectorConfig,
 )
-from homeassistant.helpers.template import Template
+from homeassistant.helpers.template import Template, is_template_string
 from homeassistant.util import slugify
 from homeassistant.util.uuid import random_uuid_hex
 
@@ -373,12 +373,18 @@ def _detemplatize(value: Any) -> Any:
 def _is_simple_command(command: dict[str, Any] | None) -> bool:
     """Check whether a command reduces to a plain entity + action pick.
 
+    A templated action or target is only resolved at call time, so it can
+    never be reduced to the entity + action pair the guided picker shows. A
+    template is recognised both as a compiled Template (a freshly validated
+    command) and as its "{{ ... }}" source string (a stored command, see
+    _detemplatize).
+
     Args:
         command (dict[str, Any] | None): The command dict (action/target/data), or None.
 
     Returns:
         bool: True if the command only has an action and a single target entity_id,
-        with no extra data.
+        neither of them templated, with no extra data.
 
     """
     if not command:
@@ -387,15 +393,15 @@ def _is_simple_command(command: dict[str, Any] | None) -> bool:
     if set(command) - {"action", "target"}:
         return False
 
-    # A templated action or target is only resolved at call time, so it can
-    # never be reduced to the entity + action pair the guided picker shows.
-    if not isinstance(command.get("action"), str):
+    action = command.get("action")
+    if not isinstance(action, str) or is_template_string(action):
         return False
 
     if set(_static_target(command)) - {"entity_id"}:
         return False
 
-    return _extract_entity_id(command) is not None
+    entity_id = _extract_entity_id(command)
+    return entity_id is not None and not is_template_string(entity_id)
 
 
 def _find_unknown_command_keys(commands: dict[str, Any]) -> set[str]:
