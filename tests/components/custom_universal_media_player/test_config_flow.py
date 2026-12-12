@@ -308,27 +308,34 @@ async def test_guided_configuration_needs_a_child_with_features(hass: HomeAssist
     assert result["step_id"] == "config_guided_no_children"
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        pytest.param(
+            {"action": f"{MEDIA_PLAYER_DOMAIN}.turn_on", "target": {"entity_id": [CHILD_TV, CHILD_SPEAKER]}},
+            id="two_targets",
+        ),
+        # A template is stored as its source string, and is only resolved
+        # when the command is called.
+        pytest.param(
+            {"action": f"{MEDIA_PLAYER_DOMAIN}.turn_on", "target": {"entity_id": f"{{{{ '{CHILD_TV}' }}}}"}},
+            id="entity_id",
+        ),
+        pytest.param(
+            {"action": f"{{{{ '{MEDIA_PLAYER_DOMAIN}.turn_on' }}}}", "target": {"entity_id": CHILD_TV}},
+            id="action",
+        ),
+    ],
+)
 async def test_guided_configuration_warns_before_losing_custom_commands(
     hass: HomeAssistant,
+    command: dict[str, Any],
 ) -> None:
     """A command the picker cannot express asks for confirmation first."""
     flow_id = await start_flow(hass)
 
     await choose(hass, flow_id, "config_custom")
-    # Two target entities cannot be expressed by the guided picker.
-    result = await hass.config_entries.flow.async_configure(
-        flow_id,
-        {
-            CONF_COMMANDS: yaml.safe_load(
-                "turn_on:\n"
-                f"  action: {MEDIA_PLAYER_DOMAIN}.turn_on\n"
-                "  target:\n"
-                "    entity_id:\n"
-                f"      - {CHILD_TV}\n"
-                f"      - {CHILD_SPEAKER}\n"
-            ),
-        },
-    )
+    result = await hass.config_entries.flow.async_configure(flow_id, {CONF_COMMANDS: {"turn_on": command}})
     assert result["type"] is FlowResultType.MENU
 
     result = await choose(hass, flow_id, "config_guided")
