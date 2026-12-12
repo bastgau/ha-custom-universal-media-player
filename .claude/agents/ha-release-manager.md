@@ -11,7 +11,7 @@ How releases work in this template (check the files, they are the authority):
 
 - Day-to-day work lands on `develop`; a release is a PR from `develop` to `main` titled `Release vX.Y.Z` (see `.claude/commands/create-main-pull-request.md`, which also gives the label list and the PR body format).
 - A release is made with the button of `.github/workflows/release.yml` (inputs `bump`, `title`, `prerelease`; on `main`, or on any branch for a pre-release), which creates the tag and the release with generated notes; a release published by hand triggers the same workflow. Either way it writes the tag into `custom_components/<integration_domain>/manifest.json` and attaches `<integration_domain>.zip`. So the version in the repository's `manifest.json` is not bumped by hand.
-- HACS validation runs on `main` and on releases (`.github/workflows/validate-for-hacs.yml`); hassfest runs in CI too.
+- HACS validation runs only on pushes to `main` (and manually) (`.github/workflows/validate-for-hacs.yml`); hassfest runs in CI too.
 - Commit messages follow `.commitlintrc.mjs`: `type: subject`, no scope, lowercase subject of 15–100 characters, no trailing period, and **no body and no footer** (so no trailers either).
 
 What you do:
