@@ -1370,32 +1370,6 @@ class CustomUniversalMediaPlayerConfigFlow(ConfigFlow, domain=DOMAIN):  # pylint
             description_placeholders=description_placeholders,
         )
 
-    def _find_unknown_entities(self, commands: dict[str, Any]) -> set[str]:
-        """Find target entity_ids referenced in commands that don't exist.
-
-        Args:
-            commands (dict[str, Any]): The command key to command dict mapping.
-
-        Returns:
-            set[str]: The set of entity_ids referenced in a target that have no
-            matching state in Home Assistant.
-
-        """
-        return _find_unknown_command_entities(self.hass, commands)
-
-    def _find_unknown_actions(self, commands: dict[str, Any]) -> set[str]:
-        """Find actions referenced in commands that don't match a registered service.
-
-        Args:
-            commands (dict[str, Any]): The command key to command dict mapping.
-
-        Returns:
-            set[str]: The set of "domain.service" actions that have no matching
-            registered Home Assistant service.
-
-        """
-        return _find_unknown_command_actions(self.hass, commands)
-
     def _commands_review_schema(self, user_input: dict[str, Any] | None = None) -> tuple[probatio.Schema, Any]:
         """Build the review step schema, a single YAML editor for all commands.
 
