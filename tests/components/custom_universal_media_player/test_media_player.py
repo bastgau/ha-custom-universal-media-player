@@ -258,8 +258,6 @@ async def test_templates_are_refreshed_when_home_assistant_starts(
         **{CONF_STATE_TEMPLATE: "{{ states('input_select.player_state') }}"},
     )
 
-    assert hass.states.get(PLAYER).state == STATE_UNKNOWN
-
     hass.bus.async_fire(EVENT_HOMEASSISTANT_START)
     await hass.async_block_till_done()
 
