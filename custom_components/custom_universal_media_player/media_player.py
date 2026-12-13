@@ -406,7 +406,12 @@ class CustomUniversalMediaPlayer(MediaPlayerEntity):  # pylint: disable=too-many
                 track_templates,
                 _async_on_template_update,
             )
-            self.hass.bus.async_listen_once(EVENT_HOMEASSISTANT_START, callback(lambda _: result.async_refresh()))
+            # Upstream only refreshes on the start event, so a player set up later
+            # (e.g. a reload) stayed unknown until a tracked entity changed.
+            if self.hass.is_running:
+                result.async_refresh()
+            else:
+                self.hass.bus.async_listen_once(EVENT_HOMEASSISTANT_START, callback(lambda _: result.async_refresh()))
 
             self.async_on_remove(result.async_remove)
 
