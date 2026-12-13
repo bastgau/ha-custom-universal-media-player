@@ -20,7 +20,7 @@ import pytest
 from pytest_homeassistant.common import MockConfigEntry
 
 from homeassistant.components.media_player import MediaPlayerEntity
-from homeassistant.components.media_player.const import DOMAIN as MEDIA_PLAYER_DOMAIN
+from homeassistant.components.media_player.const import DOMAIN as MEDIA_PLAYER_DOMAIN, MediaPlayerState
 from homeassistant.const import CONF_NAME, CONF_UNIQUE_ID
 from homeassistant.core import HomeAssistant
 from homeassistant.setup import async_setup_component
@@ -33,6 +33,7 @@ CHILD_SPEAKER = "media_player.living_room_speaker"
 PLAYER = "media_player.test_player"
 
 type SetupPlayer = Callable[..., Awaitable[MockConfigEntry]]
+type SetupPlayingPlayer = Callable[..., Awaitable[MockConfigEntry]]
 
 UNIQUE_ID = "0123456789abcdef"
 
@@ -57,12 +58,6 @@ def build_config_entry(**overrides: Any) -> MockConfigEntry:
 
 
 @pytest.fixture
-def mock_config_entry() -> MockConfigEntry:
-    """Return a config entry with the minimal set of options."""
-    return build_config_entry()
-
-
-@pytest.fixture
 async def setup_player(
     hass: HomeAssistant,
     enable_custom_integrations: None,  # pylint: disable=unused-argument
@@ -79,6 +74,30 @@ async def setup_player(
         return entry
 
     return _setup_player
+
+
+@pytest.fixture
+async def setup_playing_player(
+    hass: HomeAssistant,
+    setup_player: SetupPlayer,  # pylint: disable=redefined-outer-name
+) -> SetupPlayingPlayer:
+    """Return a helper setting up a player whose TV child then plays.
+
+    The children default to the TV alone. The helper's optional `tv_attributes` keyword
+    argument holds the attributes the TV publishes along with its playing state.
+    """
+
+    async def _setup_playing_player(
+        *,
+        tv_attributes: dict[str, Any] | None = None,
+        **overrides: Any,
+    ) -> MockConfigEntry:
+        overrides.setdefault(CONF_CHILDREN, [CHILD_TV])
+        entry = await setup_player(**overrides)
+        await set_child_state(hass, CHILD_TV, MediaPlayerState.PLAYING, **(tv_attributes or {}))
+        return entry
+
+    return _setup_playing_player
 
 
 @pytest.fixture
