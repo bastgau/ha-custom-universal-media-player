@@ -1,45 +1,61 @@
-"""Tests for the custom universal media player setup and teardown."""
+"""Tests for the custom universal media player setup, migration and teardown."""
 
+from custom_components.custom_universal_media_player import async_migrate_entry
+from custom_components.custom_universal_media_player.const import DOMAIN
+import pytest
 from pytest_homeassistant.common import MockConfigEntry
 
 from homeassistant.components.media_player.const import MediaPlayerDeviceClass
 from homeassistant.config_entries import ConfigEntryState
-from homeassistant.const import ATTR_DEVICE_CLASS, CONF_DEVICE_CLASS, STATE_UNAVAILABLE
+from homeassistant.const import (
+    ATTR_DEVICE_CLASS,
+    CONF_DEVICE_CLASS,
+    CONF_NAME,
+    CONF_STATE_TEMPLATE,
+    STATE_OFF,
+    STATE_UNAVAILABLE,
+)
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
 
 from .conftest import PLAYER, UNIQUE_ID, SetupPlayer
 
+# What versions 1.6 and 1.7 stored instead of the template's own source.
+TEMPLATE_REPR = "Template<template=({{ 'on' }}) renders=0>"
+
 
 async def test_setup_entry_adds_the_player(
     hass: HomeAssistant,
-    enable_custom_integrations: None,  # pylint: disable=unused-argument
-    mock_config_entry: MockConfigEntry,
+    entity_registry: er.EntityRegistry,
+    setup_player: SetupPlayer,
 ) -> None:
-    """The config entry loads and its media player entity shows up."""
-    mock_config_entry.add_to_hass(hass)
+    """The entry loads, and its player is registered under the entry's unique id, with its device class, and off."""
+    entry = await setup_player(**{CONF_DEVICE_CLASS: MediaPlayerDeviceClass.TV})
 
-    assert await hass.config_entries.async_setup(mock_config_entry.entry_id)
-    await hass.async_block_till_done()
+    assert entry.state is ConfigEntryState.LOADED
 
-    assert mock_config_entry.state is ConfigEntryState.LOADED
-    assert hass.states.get(PLAYER) is not None
+    # With no children and no overrides the player reports off.
+    state = hass.states.get(PLAYER)
+    assert state is not None
+    assert state.state == STATE_OFF
+    assert state.attributes[ATTR_DEVICE_CLASS] == MediaPlayerDeviceClass.TV
+
+    registry_entry = entity_registry.async_get(PLAYER)
+    assert registry_entry is not None
+    assert registry_entry.unique_id == UNIQUE_ID
 
 
 async def test_unload_entry_removes_the_player(
     hass: HomeAssistant,
-    enable_custom_integrations: None,  # pylint: disable=unused-argument
-    mock_config_entry: MockConfigEntry,
+    setup_player: SetupPlayer,
 ) -> None:
     """Unloading the config entry leaves its entity behind as unavailable."""
-    mock_config_entry.add_to_hass(hass)
-    assert await hass.config_entries.async_setup(mock_config_entry.entry_id)
+    entry = await setup_player()
+
+    assert await hass.config_entries.async_unload(entry.entry_id)
     await hass.async_block_till_done()
 
-    assert await hass.config_entries.async_unload(mock_config_entry.entry_id)
-    await hass.async_block_till_done()
-
-    assert mock_config_entry.state is ConfigEntryState.NOT_LOADED
+    assert entry.state is ConfigEntryState.NOT_LOADED
 
     # The entity has a unique id, so the registry keeps it around as a
     # restored, unavailable entity rather than dropping it entirely.
@@ -48,25 +64,34 @@ async def test_unload_entry_removes_the_player(
     assert state.state == STATE_UNAVAILABLE
 
 
-async def test_entity_uses_the_configured_unique_id(
-    entity_registry: er.EntityRegistry,
-    setup_player: SetupPlayer,
-) -> None:
-    """The registry entry is keyed on the unique id stored in the config entry."""
-    await setup_player()
-
-    entry = entity_registry.async_get(PLAYER)
-    assert entry is not None
-    assert entry.unique_id == UNIQUE_ID
-
-
-async def test_device_class_is_published(
+@pytest.mark.parametrize(
+    ("version", "minor_version", "migrated", "expected_minor_version", "expected_template"),
+    [
+        pytest.param(1, 1, True, 2, "{{ 'on' }}", id="repr_is_unwrapped"),
+        pytest.param(1, 2, True, 2, TEMPLATE_REPR, id="current_is_untouched"),
+        # Home Assistant itself refuses a newer major version before asking the
+        # integration, hence the direct call.
+        pytest.param(2, 1, False, 1, TEMPLATE_REPR, id="newer_version_is_refused"),
+    ],
+)
+async def test_migrate_entry(
     hass: HomeAssistant,
-    setup_player: SetupPlayer,
+    version: int,
+    minor_version: int,
+    migrated: bool,
+    expected_minor_version: int,
+    expected_template: str,
 ) -> None:
-    """The device class stored in the config entry reaches the entity state."""
-    await setup_player(**{CONF_DEVICE_CLASS: MediaPlayerDeviceClass.TV})
+    """An entry older than 1.2 gets its template repr() unwrapped, an entry from a newer version is refused."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        version=version,
+        minor_version=minor_version,
+        data={CONF_NAME: "Test player", CONF_STATE_TEMPLATE: TEMPLATE_REPR},
+    )
+    entry.add_to_hass(hass)
 
-    state = hass.states.get(PLAYER)
-    assert state is not None
-    assert state.attributes[ATTR_DEVICE_CLASS] == MediaPlayerDeviceClass.TV
+    assert await async_migrate_entry(hass, entry) is migrated
+
+    assert entry.minor_version == expected_minor_version
+    assert entry.data[CONF_STATE_TEMPLATE] == expected_template
