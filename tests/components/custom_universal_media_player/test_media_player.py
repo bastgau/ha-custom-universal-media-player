@@ -88,7 +88,7 @@ from homeassistant.const import (
     STATE_UNAVAILABLE,
     STATE_UNKNOWN,
 )
-from homeassistant.core import HomeAssistant
+from homeassistant.core import CoreState, HomeAssistant
 from homeassistant.exceptions import ServiceNotSupported
 from homeassistant.util import dt as dt_util
 
@@ -251,6 +251,7 @@ async def test_templates_are_refreshed_when_home_assistant_starts(
     setup_player: SetupPlayer,
 ) -> None:
     """Templates rendered before startup are refreshed on the start event."""
+    hass.set_state(CoreState.not_running)
     hass.states.async_set("input_select.player_state", "playing")
 
     await setup_player(
@@ -259,6 +260,20 @@ async def test_templates_are_refreshed_when_home_assistant_starts(
 
     hass.bus.async_fire(EVENT_HOMEASSISTANT_START)
     await hass.async_block_till_done()
+
+    assert hass.states.get(PLAYER).state == MediaPlayerState.PLAYING
+
+
+async def test_templates_are_rendered_when_set_up_after_startup(
+    hass: HomeAssistant,
+    setup_player: SetupPlayer,
+) -> None:
+    """A player set up while Home Assistant runs (e.g. a reload) renders its templates at once."""
+    hass.states.async_set("input_select.player_state", "playing")
+
+    await setup_player(
+        **{CONF_STATE_TEMPLATE: "{{ states('input_select.player_state') }}"},
+    )
 
     assert hass.states.get(PLAYER).state == MediaPlayerState.PLAYING
 
