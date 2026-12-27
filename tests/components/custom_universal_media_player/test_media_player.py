@@ -328,25 +328,29 @@ async def test_active_child_template_selects_the_child(
     assert state.state == MediaPlayerState.OFF
 
 
+IGNORE_UNKNOWN = {CONF_IGNORE_SEASON_EPISODE_UNKNOWN: True}
+
+
 @pytest.mark.parametrize(
-    ("ignore_unknown", "attribute", "value", "expected"),
+    ("options", "attribute", "value", "expected"),
     [
-        pytest.param(False, ATTR_MEDIA_SEASON, -1, -1, id="default_keeps_season"),
-        pytest.param(True, ATTR_MEDIA_SEASON, -1, ABSENT, id="enabled_hides_season_int"),
-        pytest.param(True, ATTR_MEDIA_EPISODE, "-1", ABSENT, id="enabled_hides_episode_str"),
-        pytest.param(True, ATTR_MEDIA_EPISODE, "2", "2", id="enabled_keeps_known"),
+        # The option is left out, not set to False: this pins its default.
+        pytest.param({}, ATTR_MEDIA_SEASON, -1, -1, id="default_keeps_season"),
+        pytest.param(IGNORE_UNKNOWN, ATTR_MEDIA_SEASON, -1, ABSENT, id="enabled_hides_season_int"),
+        pytest.param(IGNORE_UNKNOWN, ATTR_MEDIA_EPISODE, "-1", ABSENT, id="enabled_hides_episode_str"),
+        pytest.param(IGNORE_UNKNOWN, ATTR_MEDIA_EPISODE, "2", "2", id="enabled_keeps_known"),
     ],
 )
 async def test_unknown_season_and_episode(
     hass: HomeAssistant,
     setup_playing_player: SetupPlayingPlayer,
-    ignore_unknown: bool,
+    options: dict[str, Any],
     attribute: str,
     value: Any,
     expected: Any,
 ) -> None:
     """A -1 season or episode is only hidden with the option, and the option leaves real values alone."""
-    await setup_playing_player(tv_attributes={attribute: value}, **{CONF_IGNORE_SEASON_EPISODE_UNKNOWN: ignore_unknown})
+    await setup_playing_player(tv_attributes={attribute: value}, **options)
 
     assert hass.states.get(PLAYER).attributes.get(attribute, ABSENT) == expected
 
@@ -391,22 +395,23 @@ async def fire_refresh(hass: HomeAssistant, target: Mock | None, times: int = 1)
 
 
 @pytest.mark.parametrize(
-    ("refresh_option", "child_state"),
+    ("options", "child_state"),
     [
-        pytest.param(False, MediaPlayerState.PLAYING, id="option_off"),
-        pytest.param(True, MediaPlayerState.PAUSED, id="paused"),
-        pytest.param(True, MediaPlayerState.IDLE, id="idle"),
-        pytest.param(True, MediaPlayerState.OFF, id="off"),
+        # The option is left out, not set to False: this pins its default.
+        pytest.param({}, MediaPlayerState.PLAYING, id="off_by_default"),
+        pytest.param({CONF_REFRESH_ACTIVE_CHILD: True}, MediaPlayerState.PAUSED, id="paused"),
+        pytest.param({CONF_REFRESH_ACTIVE_CHILD: True}, MediaPlayerState.IDLE, id="idle"),
+        pytest.param({CONF_REFRESH_ACTIVE_CHILD: True}, MediaPlayerState.OFF, id="off"),
     ],
 )
 async def test_active_child_is_not_refreshed(
     hass: HomeAssistant,
     setup_player: SetupPlayer,
-    refresh_option: bool,
+    options: dict[str, Any],
     child_state: MediaPlayerState,
 ) -> None:
     """Without the option, or while the child is not playing, the player never asks it to refresh."""
-    await setup_player(**{CONF_CHILDREN: [CHILD_TV], CONF_REFRESH_ACTIVE_CHILD: refresh_option})
+    await setup_player(**{CONF_CHILDREN: [CHILD_TV]}, **options)
     await set_child_state(hass, CHILD_TV, child_state)
 
     target = refreshable_child()
