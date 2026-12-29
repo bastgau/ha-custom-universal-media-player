@@ -2,17 +2,10 @@
 name: Validate for HACS
 
 on:
-  # Also on pull requests to develop: an error is reported before the release pull request.
-  pull_request:
-    branches:
-      - "main"
-      - "develop"
+  # Only on main: HACS validation checks the repository as published.
   push:
     branches:
       - "main"
-  release:
-    types:
-      - "published"
   workflow_dispatch:
 
 jobs:

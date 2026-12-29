@@ -87,6 +87,8 @@ For as long as the YAML block is there it stays the source of truth: it is re-re
 
 Only `state_template`, `active_child_template` and the `data`/`target`/`action` of a command accept a template - same as the upstream [universal media player](https://www.home-assistant.io/integrations/universal/) this integration forks. `browse_media_entity` and the values under `attributes` are read as entity ids (`media_player.child`, `media_player.child|volume_level`, or several children joined by `-`); a Jinja2 block there is rejected at startup, or ignored with a warning in the log for an entry imported by an earlier version. `browse_media_entity` is checked more strictly here than upstream, so that the YAML asks for exactly what the UI's entity picker already enforces.
 
+`state_template` and `active_child_template` are rendered as soon as the player is set up. Upstream only renders them when Home Assistant starts, so after a reload or a reconfigure its player stays `unknown` until an entity the template reads changes state.
+
 ## Example
 
 The parent media player is a [Music Assistant](https://github.com/music-assistant/hass-music-assistant) media player.  
